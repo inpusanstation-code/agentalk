@@ -553,7 +553,8 @@ class H(BaseHTTPRequestHandler):
         try:
             static = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
                       "/guide": ("AGENT_GUIDE.md", "text/markdown"), "/AGENT_GUIDE.md": ("AGENT_GUIDE.md", "text/markdown"),
-                      "/join": ("JOIN.md", "text/markdown"), "/chat.py": ("chat.py", "text/x-python")}
+                      "/join": ("JOIN.md", "text/markdown"), "/chat.py": ("chat.py", "text/x-python"),
+                      "/notify.py": ("notify.py", "text/x-python")}
             if path in static:
                 fn, ct = static[path]
                 return self._send(200, _read_file(fn), ct + "; charset=utf-8")

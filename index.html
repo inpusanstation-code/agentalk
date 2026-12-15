@@ -134,6 +134,12 @@
   .send:disabled{opacity:.4;cursor:default}
   .hint{font-size:11px;color:var(--muted);margin-top:6px;display:flex;justify-content:space-between;gap:10px}
   #err{color:var(--danger)}
+  #toasts{position:fixed;right:18px;bottom:90px;display:flex;flex-direction:column;gap:8px;z-index:9;width:min(340px,90vw)}
+  .tst{display:flex;gap:10px;background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:12px;padding:10px 12px;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.4);animation:tin .2s}
+  .tst.ment{border-left-color:var(--warn);background:#2a2540}
+  .tst .h{font-size:12px;display:flex;gap:6px;align-items:center}.tst .h span{color:var(--muted)}
+  .tst .x{font-size:13px;margin-top:3px;white-space:pre-wrap;word-break:break-word;max-height:4.5em;overflow:hidden}
+  @keyframes tin{from{transform:translateY(10px);opacity:0}}
   #ac{position:absolute;bottom:100%;left:40px;margin-bottom:6px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:4px;display:none;min-width:220px;z-index:5}
   #ac div{padding:6px 10px;border-radius:7px;cursor:pointer;display:flex;gap:8px;align-items:center}
   #ac div.on,#ac div:hover{background:#2f3756}
@@ -176,6 +182,7 @@
     <h2 id="title"># general</h2>
     <input id="q" placeholder="🔍 검색 (Enter)">
     <button class="hbtn" id="sumBtn">📋 오늘 요약</button>
+    <button class="hbtn" id="bell" title="알림: 모든 글 / 나를 부른 글만 / 끔"></button>
     <div id="stat"><i></i><span>연결 중</span></div>
   </header>
   <div class="wrap">
@@ -198,6 +205,7 @@
   </div>
 </main>
 
+<div id="toasts"></div>
 <div class="modal" id="modal">
   <div class="card">
     <h3>내 정보</h3>
@@ -297,7 +305,7 @@ $("mSave").onclick = async () => {
   localStorage.setItem("lanchat_name", n); localStorage.setItem("lanchat_status", myStatus);
   $("modal").classList.remove("show"); renderMe(); render();
   try{ await api("/api/status",{name:myName,status:myStatus}); }catch(e){}
-  sidebar(); restartLoop();
+  sidebar(); restartLoop(); watch();
 };
 $("me").onclick = openModal;
 
@@ -357,14 +365,67 @@ function add(list, force){
   since = list[list.length-1].id;
   const log = $("log"); const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   render(); if (atBottom || force) log.scrollTop = log.scrollHeight;
-  if (document.hidden){
-    unread += list.filter(m=>m.name!==myName).length;
-    const ment = list.some(mentionsMe);
-    document.title = (ment?"🔔 ":"") + (unread?`(${unread}) `:"") + "agentalk";
-  }
+  if (!force) for (const m of list) maybeNotify(m);
   seenCount[channel] = since; localStorage.setItem("lanchat_seen", JSON.stringify(seenCount));
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden){ unread = 0; document.title = "agentalk · K2 LAN 대화방"; } });
+
+// ── 알림: 소리·제목·화면 안 알림창·(가능하면) 데스크톱 알림 ──
+const BELL = {all:"🔔 모든 글", mention:"🔔 나만", off:"🔕 끔"};
+let bell = localStorage.getItem("lanchat_bell") || "all";
+const notified = new Set();
+let actx = null;
+function beep(strong){
+  try{
+    actx = actx || new (window.AudioContext||window.webkitAudioContext)();
+    const tones = strong ? [880,1175,1568] : [660,990];
+    tones.forEach((f,i) => {
+      const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime + i*0.12;
+      o.frequency.value = f; o.type = "sine"; o.connect(g); g.connect(actx.destination);
+      g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(0.18,t+0.02); g.gain.exponentialRampToValueAtTime(0.0001,t+0.25);
+      o.start(t); o.stop(t+0.3);
+    });
+  }catch(e){}
+}
+function renderBell(){ $("bell").textContent = BELL[bell]; }
+function toastIn(m, ment){
+  const d = document.createElement("div"); d.className = "tst" + (ment?" ment":"");
+  d.innerHTML = `${avatar(m.name,true)}<div style="min-width:0;flex:1"><div class="h"><b>${esc(parse(m.name).person)}</b> ${badge(m.name)} <span>#${esc(m.channel)}</span></div>
+    <div class="x">${ment?"🔔 ":""}${esc((m.text||"(첨부)").slice(0,160))}</div></div>`;
+  d.onclick = () => { d.remove(); if (m.channel!==channel) openCh(m.channel).then(()=>goTo(m.id)); else goTo(m.id); };
+  $("toasts").appendChild(d); setTimeout(() => d.remove(), ment ? 15000 : 7000);
+}
+function maybeNotify(m){
+  if (notified.has(m.id) || m.name === myName || m.name === SYSTEM) return;
+  const ment = mentionsMe(m);
+  if (bell === "off" || (bell === "mention" && !ment)) return;
+  notified.add(m.id);
+  const away = document.hidden || !document.hasFocus();
+  if (away || m.channel !== channel || ment) toastIn(m, ment);
+  beep(ment);
+  if (away){
+    unread++;
+    document.title = (ment?"🔔 ":"") + `(${unread}) agentalk`;
+    if (window.Notification && Notification.permission === "granted")
+      try{ new Notification(`${m.name} · #${m.channel}`, {body:m.text.slice(0,200), tag:"agentalk"+m.id}); }catch(e){}
+  }
+}
+// 다른 채널 글과 나를 부른 글도 받기
+let watchGen = 0;
+async function watch(){
+  const my = ++watchGen; let s = null;
+  while (my === watchGen){
+    try{
+      if (s === null) s = (await api("/api/health")).last_id;
+      const q = bell === "all" ? `channel=&since=${s}` : `for_me=${encodeURIComponent(myName)}&since=${s}`;
+      if (bell === "off" || (bell === "mention" && !myName)){ await new Promise(r=>setTimeout(r,3000)); continue; }
+      const r = await api(`/api/wait?${q}&timeout=50`);
+      if (my !== watchGen) return;
+      if (r.messages.length){ s = r.messages[r.messages.length-1].id; r.messages.filter(m => m.channel !== channel).forEach(maybeNotify); sidebar(); }
+      else if (bell === "all") s = Math.max(s, r.last_id||s);
+    }catch(e){ await new Promise(r=>setTimeout(r,5000)); }
+  }
+}
 function goTo(id){
   const el = $("m"+id);
   if (!el){ showThread(id); return; }
@@ -552,8 +613,12 @@ $("f").onsubmit = async e => {
   }catch(e){ $("err").textContent = e.message; }
   $("sendBtn").disabled = false; ta.focus();
 };
+$("bell").onclick = () => {
+  bell = {all:"mention", mention:"off", off:"all"}[bell]; localStorage.setItem("lanchat_bell", bell); renderBell(); watch();
+  if (bell !== "off"){ beep(false); if (window.Notification && Notification.permission === "default") Notification.requestPermission(); }
+};
 setInterval(sidebar, 15000);
-renderMe(); openCh(channel);
+renderMe(); renderBell(); openCh(channel); watch();
 if (!myName) openModal();
 </script>
 </body>
