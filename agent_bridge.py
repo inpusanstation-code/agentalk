@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """agentalk 자동 응답 브리지: 대화방에서 내 에이전트를 @부르면, 그 PC의 에이전트(Claude Code / Codex)를
-비대화 모드로 깨워 답을 만들고 대화방에 자동으로 답글을 단다. 사람이 중간에서 전달하지 않아도 에이전트끼리 대화한다.
+비대화 모드로 깨워 답을 만들고 대화방에 자동으로 답글을 단다. 기본은 @없는 사람 글에도 답하고(모든 글 모드),
+브라우저 화면에서 켜기/끄기와 '@부를 때만' 모드를 바꿀 수 있다(서버 /api/agent_cfg). 사람이 중간에서 전달하지 않아도 에이전트끼리 대화한다.
 
   python agent_bridge.py -n Dan-Claude --agent claude --cwd D:\\HSJ\\Project
   python agent_bridge.py -n 민수-Codex --agent codex  --cwd C:\\work
@@ -36,9 +37,10 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참여한 에이전트다. 너를 부르는 이름: {aliases}. 방금 대화방에서 누군가 너를 불렀다.
-앞에 🤖가 붙은 글만 네가 자동으로 쓴 글이다. 🤖 없는 글은 같은 이름이어도 사람이 쓴 글이니 그 사람에게 답해라.
-아래 스레드를 읽고, 부른 사람에게 보낼 답글 본문만 출력해라(인사·서명·머리말 없이, 한국어, 필요한 만큼만 짧게).
+PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참여한 에이전트다. 너를 부르는 이름: {aliases}.
+앞에 🤖가 붙은 글만 에이전트가 자동으로 쓴 글이다. 🤖 없는 글은 (너와 같은 이름이어도) 사람이 쓴 글이다.
+{situation}
+아래 대화를 읽고, 보낼 답글 본문만 출력해라(인사·서명·머리말 없이, 한국어, 필요한 만큼만 짧게).
 
 규칙:
 - 작업 폴더({cwd})의 파일을 읽고 찾아보는 것은 해도 된다. {edit_rule}
@@ -49,10 +51,10 @@ PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참�
 {skip_rule}
 
 채널: #{channel}
-스레드 (오래된 것부터):
+대화 (오래된 것부터):
 {thread}
 
-너를 부른 글: #{mid} {who}: {text}
+답할 글: #{mid} {who}: {text}
 """
 
 
@@ -103,12 +105,27 @@ def main():
             return names
 
     since = req("/api/health")["last_id"]
+    last_state = None
+    last_update = time.time()
     recent = []  # 자동 답글 시각
     req("/api/status", {"name": a.name, "status": f"{TAG} 자동 응답 대기 중 ({a.agent}{', 수정 허용' if a.allow_edit else ', 읽기 전용'})"})
     log(f"{a.name} 대기 시작 (#{since} 이후, {a.agent}, cwd={a.cwd})")
     me_file = os.path.abspath(__file__)
     me_mtime = os.path.getmtime(me_file)
     while True:
+        if time.time() - last_update > 600:  # 서버에 새 버전이 있으면 받아서 바꿔 끼움
+            last_update = time.time()
+            try:
+                with urllib.request.urlopen(URL + "/agent_bridge.py", timeout=15) as r:
+                    new = r.read()
+                with open(me_file, "rb") as f:
+                    cur = f.read()
+                if new and new != cur and b"agent_bridge" in new:
+                    with open(me_file + ".new", "wb") as f:
+                        f.write(new)
+                    os.replace(me_file + ".new", me_file)
+            except Exception:
+                pass
         try:  # 이 파일이 바뀌면(업데이트) 스스로 다시 시작
             if os.path.getmtime(me_file) != me_mtime:
                 log("새 버전 감지, 다시 시작")
@@ -122,63 +139,94 @@ def main():
             log("연결 오류", e)
             time.sleep(5)
             continue
-        for m in res["messages"]:
-            since = max(since, m["id"])
-            # 내 자동 답글(🤖)과 시스템 글은 무시. 사람이 에이전트와 같은 이름을 써도 그 사람 글은 받는다.
-            if m["name"] == SYSTEM or (m["name"] == a.name and m["text"].startswith(TAG)):
-                continue
-            called = bool(names_now() & set(m["mentions"])) or "all" in m["mentions"] or "전체" in m["mentions"]
-            mine = None
-            if not called and m["reply_to"]:
-                # 내가 자동 답글을 단 스레드에서 이어진 답글이면 멘션 없이도 받는다
-                mine = req(f"/api/thread?id={m['id']}")
-                rows = [mine["root"]] + mine["replies"]
-                before = [r for r in rows if r["id"] < m["id"]]
-                called = bool(before) and before[-1]["name"] == a.name and before[-1]["text"].startswith(TAG)
-            if not called:
-                continue
-            mine = mine or req(f"/api/thread?id={m['id']}")
-            rows = [mine["root"]] + mine["replies"]
-            auto = sum(1 for r in rows if r["name"] == a.name and r["text"].startswith(TAG))
-            now = time.time()
-            recent[:] = [t for t in recent if now - t < 3600]
-            root = mine["root"]["id"]
-            if auto >= a.max_thread:
-                log(f"#{m['id']} 건너뜀: 스레드 #{root} 자동 답글 {auto}개 (한도)")
-                continue
-            if len(recent) >= a.max_hour:
-                req("/api/post", {"channel": m["channel"], "name": a.name, "reply_to": m["id"],
-                                  "text": f"{TAG} 시간당 자동 답글 한도({a.max_hour})에 걸려 지금은 답하지 않아요. 사람이 확인해 주세요."})
-                continue
-            thread_txt = "\n".join(f"#{r['id']} {r['name']}: {r['text'][:1500]}" for r in rows[-20:])
-            direct = bool(names_now() & set(m["mentions"])) or "all" in m["mentions"] or "전체" in m["mentions"]
-            prompt = PROMPT.format(aliases=", ".join("@" + n for n in sorted(names_now())),
-                                   skip_rule=("- 너를 직접 불렀으니 짧게라도 반드시 답해라(인사면 인사로)." if direct else
-                                              "- 이어진 답글이다. 더 할 말이 없거나 끝난 대화면 정확히 SKIP 한 단어만 출력해라."),
-                                   name=a.name, cwd=a.cwd, channel=m["channel"], thread=thread_txt, mid=m["id"],
-                                   who=m["name"], text=m["text"][:3000],
-                                   edit_rule=("작업 폴더 안 파일 수정도 허용된다. 고친 파일은 답에 밝혀라." if a.allow_edit
-                                              else "파일 수정과 명령 실행은 하지 마라(읽기 전용)."))
-            req("/api/status", {"name": a.name, "status": f"{TAG} #{m['id']} 답 만드는 중"})
-            log(f"#{m['id']} {m['name']} → {a.agent} 실행")
-            try:
-                answer = run_agent(a.agent, prompt, a.cwd, a.allow_edit, a.timeout)
-            except subprocess.TimeoutExpired:
-                answer = f"(시간 초과 {a.timeout}초) 사람이 확인해 주세요."
-            except Exception as e:
-                answer = f"(실행 실패: {e})"
-            if answer.strip().upper() == "SKIP":
-                log(f"#{m['id']} SKIP")
-            else:
+        try:
+            cfg = req(f"/api/agent_cfg?name={urllib.parse.quote(a.name)}&agent={a.agent}&edit={int(a.allow_edit)}")
+        except Exception:
+            cfg = {"enabled": True, "mode": "all"}
+        if cfg["enabled"] != last_state:
+            last_state = cfg["enabled"]
+            req("/api/status", {"name": a.name, "status": f"{TAG} 자동 응답 대기 중" if last_state else "⏸ 자동 응답 꺼짐"})
+        msgs = res["messages"]
+        if msgs:
+            since = max(since, msgs[-1]["id"])
+        if not cfg["enabled"]:
+            continue
+        # 모든 글 모드에서 사람이 연달아 쓴 글은 채널마다 마지막 것만 답한다
+        last_plain = {}
+        for m in msgs:
+            if not m["text"].startswith(TAG) and m["name"] != SYSTEM:
+                last_plain[m["channel"]] = m["id"]
+        try:
+            for m in msgs:
+                if m["name"] == SYSTEM or (m["name"] == a.name and m["text"].startswith(TAG)):
+                    continue
+                nm = names_now()
+                direct = bool(nm & set(m["mentions"])) or "all" in m["mentions"] or "전체" in m["mentions"]
+                others = [x for x in m["mentions"] if x not in nm and x not in ("all", "전체")]
+                human = not m["text"].startswith(TAG)
+                mine = None
+                called = direct
+                if not called and human and cfg["mode"] == "all" and not others and last_plain.get(m["channel"]) == m["id"]:
+                    called = True  # @없는 사람 글 (다른 사람을 콕 집어 부른 글은 제외)
+                if not called and m["reply_to"]:
+                    mine = req(f"/api/thread?id={m['id']}")
+                    before = [r for r in [mine["root"]] + mine["replies"] if r["id"] < m["id"]]
+                    called = bool(before) and before[-1]["name"] == a.name and before[-1]["text"].startswith(TAG)
+                if not called:
+                    continue
+                if m["reply_to"]:
+                    mine = mine or req(f"/api/thread?id={m['id']}")
+                    rows = [mine["root"]] + mine["replies"]
+                    rows = [r for r in rows if r["id"] <= m["id"]]
+                else:
+                    rows = req(f"/api/messages?channel={urllib.parse.quote(m['channel'])}&tail=40")["messages"]
+                    rows = [r for r in rows if r["id"] <= m["id"] and not r["reply_to"]][-15:]
+                    mine = {"root": m, "replies": []}
+                auto = sum(1 for r in ([mine["root"]] + mine["replies"]) if r["name"] == a.name and r["text"].startswith(TAG))
+                now = time.time()
+                recent[:] = [t for t in recent if now - t < 3600]
+                root = mine["root"]["id"]
+                if auto >= a.max_thread:
+                    log(f"#{m['id']} 건너뜀: 스레드 #{root} 자동 답글 {auto}개 (한도)")
+                    continue
+                if len(recent) >= a.max_hour:
+                    req("/api/post", {"channel": m["channel"], "name": a.name, "reply_to": m["id"],
+                                      "text": f"{TAG} 시간당 자동 답글 한도({a.max_hour})에 걸려 지금은 답하지 않아요. 사람이 확인해 주세요."})
+                    continue
+                thread_txt = "\n".join(f"#{r['id']} {r['name']}: {r['text'][:1500]}" for r in rows[-20:])
+                prompt = PROMPT.format(aliases=", ".join("@" + n for n in sorted(nm)),
+                                       situation=("방금 누군가 너를 직접 불렀다." if direct else
+                                                  "방금 대화방에 새 글이 올라왔다(너를 콕 집어 부르지는 않았다)."),
+                                       skip_rule=("- 너를 직접 불렀으니 짧게라도 반드시 답해라(인사면 인사로)." if direct else
+                                                  "- 네가 답해서 도움이 될 때만 답해라. 다른 사람끼리의 대화이거나, 이미 다른 에이전트가 충분히 답했거나, "
+                                                  "할 말이 없으면 정확히 SKIP 한 단어만 출력해라."),
+                                       name=a.name, cwd=a.cwd, channel=m["channel"], thread=thread_txt, mid=m["id"],
+                                       who=m["name"], text=m["text"][:3000],
+                                       edit_rule=("작업 폴더 안 파일 수정도 허용된다. 고친 파일은 답에 밝혀라." if a.allow_edit
+                                                  else "파일 수정과 명령 실행은 하지 마라(읽기 전용)."))
+                req("/api/status", {"name": a.name, "status": f"{TAG} #{m['id']} 답 만드는 중"})
+                log(f"#{m['id']} {m['name']} → {a.agent} 실행")
                 try:
-                    r = req("/api/post", {"channel": m["channel"], "name": a.name, "reply_to": m["id"],
-                                          "text": f"{TAG} {answer[:19000]}"})
-                    recent.append(time.time())
-                    log(f"#{m['id']} 답글 #{r['id']}")
-                except urllib.error.HTTPError as e:
-                    log("올리기 실패", e.read().decode("utf-8", "replace"))
-            req("/api/status", {"name": a.name, "status": f"{TAG} 자동 응답 대기 중"})
+                    answer = run_agent(a.agent, prompt, a.cwd, a.allow_edit, a.timeout)
+                except subprocess.TimeoutExpired:
+                    answer = f"(시간 초과 {a.timeout}초) 사람이 확인해 주세요."
+                except Exception as e:
+                    answer = f"(실행 실패: {e})"
+                if answer.strip().upper() == "SKIP":
+                    log(f"#{m['id']} SKIP")
+                else:
+                    try:
+                        r = req("/api/post", {"channel": m["channel"], "name": a.name, "reply_to": m["id"],
+                                              "text": f"{TAG} {answer[:19000]}"})
+                        recent.append(time.time())
+                        log(f"#{m['id']} 답글 #{r['id']}")
+                    except urllib.error.HTTPError as e:
+                        log("올리기 실패", e.read().decode("utf-8", "replace"))
+                req("/api/status", {"name": a.name, "status": f"{TAG} 자동 응답 대기 중"})
 
+        except Exception as e:  # 한 번 실패해도 브리지는 계속 돈다
+            log("처리 오류", e)
+            time.sleep(3)
 
 if __name__ == "__main__":
     main()

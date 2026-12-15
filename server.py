@@ -55,6 +55,9 @@ _db.execute("CREATE TABLE IF NOT EXISTS worklock (resource TEXT PRIMARY KEY,"
 _db.commit()
 
 _presence = {}  # name -> {"ts","status","ip"}
+_bridges = {}   # 자동 응답 브리지: name -> {"agent","edit","ts","ip"}
+_db.execute("CREATE TABLE IF NOT EXISTS agentcfg (name TEXT PRIMARY KEY, enabled INTEGER, mode TEXT, ts REAL, by TEXT)")
+_db.commit()
 
 
 def person_of(name):
@@ -257,6 +260,51 @@ def release_lock(resource, name, force, ip):
 
 
 # ── 접속 상태·검색·요약 ──
+def agent_cfg(name):
+    r = _db.execute("SELECT enabled, mode, by FROM agentcfg WHERE name=?", (name,)).fetchone()
+    return {"enabled": bool(r[0]) if r else True, "mode": r[1] if r else "all", "by": r[2] if r else ""}
+
+
+def bridge_beat(name, agent, edit, ip):
+    with _lock:
+        _bridges[name] = {"agent": agent, "edit": bool(edit), "ts": time.time(), "ip": ip}
+        return agent_cfg(name)
+
+
+def list_agents():
+    now = time.time()
+    with _lock:
+        out = []
+        for n, b in _bridges.items():
+            c = agent_cfg(n)
+            out.append(dict(name=n, agent=b["agent"], edit=b["edit"], ip=b["ip"], ago=int(now - b["ts"]),
+                            running=now - b["ts"] < 150, status=_presence.get(n, {}).get("status", ""), **c))
+    return sorted(out, key=lambda x: x["name"])
+
+
+def set_agent_cfg(name, by, enabled=None, mode=None):
+    name, by = str(name or "").strip(), str(by or "").strip()
+    if not NAME_RE.match(name) or not NAME_RE.match(by):
+        return False, {"error": "name과 by(바꾸는 사람) 필요"}
+    if mode not in (None, "all", "mention"):
+        return False, {"error": "mode는 all 또는 mention"}
+    with _cond:
+        c = agent_cfg(name)
+        en = c["enabled"] if enabled is None else bool(enabled)
+        md = mode or c["mode"]
+        _db.execute("INSERT OR REPLACE INTO agentcfg(name,enabled,mode,ts,by) VALUES(?,?,?,?,?)",
+                    (name, int(en), md, time.time(), by))
+        _db.commit()
+        what = []
+        if en != c["enabled"]:
+            what.append("켬" if en else "끔")
+        if md != c["mode"]:
+            what.append("모든 글에 답" if md == "all" else "@부를 때만 답")
+        if what:
+            _insert("general", SYSTEM, f"🤖 {by}님이 {name} 자동 응답 설정: {', '.join(what)}", "server")
+    return True, {"name": name, "enabled": en, "mode": md}
+
+
 def presence():
     now = time.time()
     with _lock:
@@ -599,6 +647,16 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200 if t else 404, t or {"error": "없음"})
             if path == "/api/locks":
                 return self._send(200, {"locks": list_locks()})
+            if path == "/api/agents":
+                return self._send(200, {"agents": list_agents()})
+            if path == "/api/agent_cfg":
+                n = q.get("name", "").strip()
+                if not NAME_RE.match(n):
+                    return self._send(400, {"error": "name 필요"})
+                if q.get("agent"):
+                    return self._send(200, bridge_beat(n, q.get("agent")[:20], q.get("edit") == "1", ip))
+                with _lock:
+                    return self._send(200, agent_cfg(n))
             if path == "/api/presence":
                 return self._send(200, {"people": presence()})
             if path == "/api/search":
@@ -672,7 +730,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(413, {"error": "파일이 너무 큼"})
             ok, res = save_file(q.get("name"), q.get("filename"), self.rfile.read(n), ip)
             return self._send(200 if ok else 400, res)
-        if path not in ("/api/post", "/mcp", "/api/lock", "/api/unlock", "/api/status"):
+        if path not in ("/api/post", "/mcp", "/api/lock", "/api/unlock", "/api/status", "/api/agent_cfg"):
             return self._send(404, {"error": "not found"})
         if n > MAX_TEXT * 4 + MAX_FILE * 2:
             return self._send(413, {"error": "too large"})
@@ -692,6 +750,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200 if ok else 409, res)
             elif path == "/api/unlock":
                 ok, res = release_lock(data.get("resource"), data.get("name"), bool(data.get("force")), ip)
+            elif path == "/api/agent_cfg":
+                ok, res = set_agent_cfg(data.get("name"), data.get("by"), data.get("enabled"), data.get("mode"))
             else:  # /api/status
                 name = str(data.get("name") or "").strip()
                 ok = bool(NAME_RE.match(name))

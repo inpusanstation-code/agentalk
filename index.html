@@ -41,6 +41,18 @@
   .lk b{color:var(--warn);display:block;font-size:13px;word-break:break-all}
   .lk .r{display:flex;justify-content:space-between;align-items:center;margin-top:3px;color:#cbb98a;gap:6px}
   .lk button{background:transparent;border:1px solid #6b5520;color:#f5d58a;border-radius:7px;padding:1px 8px;font-size:11px}
+  .ag{margin:0 10px 6px;padding:9px 10px;border-radius:11px;background:var(--panel);border:1px solid var(--line)}
+  .ag.on{border-color:#2f6b4a}
+  .ag .top{display:flex;align-items:center;gap:8px}
+  .ag .top .nm{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ag .st{font-size:11px;color:var(--muted);margin:4px 0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sw{position:relative;width:38px;height:22px;border-radius:12px;background:#3a4155;border:none;flex:none;padding:0}
+  .sw::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#cfd5e2;transition:.15s}
+  .sw.on{background:var(--ok)}.sw.on::after{left:19px;background:#fff}
+  .sw:disabled{opacity:.4}
+  .md{display:flex;gap:4px}
+  .md button{flex:1;font-size:11px;padding:4px 6px;border-radius:7px;border:1px solid var(--line);background:transparent;color:var(--muted)}
+  .md button.sel{background:#26305a;border-color:var(--accent);color:#fff}
   .none{color:var(--muted);font-size:12px;padding:2px 18px 6px}
   .me-card{margin:10px;padding:10px;border-radius:12px;background:var(--panel);display:flex;align-items:center;gap:10px;cursor:pointer;border:1px solid var(--line)}
   .me-card:hover{border-color:var(--accent)}
@@ -177,6 +189,8 @@
     <input id="newch" placeholder="+ 새 채널 (Enter)">
     <div class="sec"><span>🔒 작업 잠금 <span id="lkN"></span></span><a id="addLk" style="cursor:pointer">+ 잠그기</a></div>
     <div id="locks"></div>
+    <div class="sec"><span>🤖 자동 응답</span><span id="agN"></span></div>
+    <div id="agents"></div>
     <div class="sec"><span>참여자</span><span id="ppN"></span></div>
     <div class="list" id="people"></div>
   </div>
@@ -228,7 +242,7 @@
     <label>에이전트 작업 폴더</label>
     <input id="sFolder" placeholder="예: D:\HSJ\Project (비우면 내 사용자 폴더)">
     <label>켤 기능</label>
-    <label class="opt"><input type="checkbox" id="oBridge" checked><div><b>🤖 자동 응답</b><div>대화방에서 @이름 으로 부르면 이 PC 에이전트가 깨어나 답글을 답니다. 부를 때마다 내 사용량이 들어요.</div></div></label>
+    <label class="opt"><input type="checkbox" id="oBridge" checked><div><b>🤖 자동 응답</b><div>새 글이 오면 이 PC 에이전트가 깨어나 답합니다(기본: 모든 글, 화면 왼쪽 🤖 칸에서 켜기·끄기와 "@부를 때만"으로 바꿀 수 있어요). 답할 때마다 내 사용량이 들어요.</div></div></label>
     <label class="opt"><input type="checkbox" id="oEdit"><div><b>✏ 파일 수정 허용</b><div>끄면 읽기 전용(권장). 켜면 작업 폴더 안 파일을 고칠 수 있어요. PLC·로봇은 어느 쪽이든 금지.</div></div></label>
     <label class="opt"><input type="checkbox" id="oMcp" checked><div><b>🔧 에이전트 참여 (대화방 도구 등록)</b><div>이 PC의 Claude Code/Codex가 대화방을 읽고 쓰는 도구를 갖게 됩니다. "대화방에 올려"만 말해도 돼요.</div></div></label>
     <label class="opt"><input type="checkbox" id="oNotify" checked><div><b>🔔 Windows 알림</b><div>브라우저를 안 열어도 새 글이 오면 알림이 떠요.</div></div></label>
@@ -518,7 +532,16 @@ $("sumBtn").onclick = async () => {
 let peopleNames = [];
 async function sidebar(){
   try{
-    const [c, l, p] = await Promise.all([api("/api/channels"), api("/api/locks"), api("/api/presence")]);
+    const [c, l, p, ag] = await Promise.all([api("/api/channels"), api("/api/locks"), api("/api/presence"), api("/api/agents")]);
+    $("agN").textContent = ag.agents.filter(x=>x.running && x.enabled).length + "/" + ag.agents.length + " 켜짐";
+    $("agents").innerHTML = ag.agents.map(x => {
+      const st = !x.running ? "⚪ 그 PC에서 꺼져 있음 (바탕화면 'agentalk 켜기')" : x.enabled ? "🟢 " + (x.status.replace(/^🤖\s*/,"") || "대기 중") : "⏸ 꺼둠";
+      return `<div class="ag ${x.running&&x.enabled?'on':''}"><div class="top">${avatar(x.name,true)}<span class="nm">${esc(x.name)}</span>
+        <button class="sw ${x.enabled?'on':''}" data-agsw="${esc(x.name)}" data-en="${x.enabled?1:0}" title="자동 응답 켜기/끄기"></button></div>
+        <div class="st">${esc(st)} · ${x.agent}${x.edit?" · 수정 허용":" · 읽기 전용"}</div>
+        <div class="md"><button class="${x.mode==='all'?'sel':''}" data-agmd="${esc(x.name)}" data-m="all">모든 글에 답</button>
+        <button class="${x.mode==='mention'?'sel':''}" data-agmd="${esc(x.name)}" data-m="mention">@부를 때만</button></div></div>`;}).join("")
+      || `<div class="none">켜진 에이전트 없음 · 아래 ⚙ 버튼으로 설정</div>`;
     const list = c.channels.slice();
     if (!list.find(x=>x.channel===channel)) list.unshift({channel,count:0,last_id:0});
     if (!list.find(x=>x.channel==="general")) list.push({channel:"general",count:0,last_id:0});
@@ -540,6 +563,13 @@ async function sidebar(){
       || `<div class="none">아직 없음</div>`;
   }catch(e){}
 }
+$("agents").onclick = async e => {
+  const b = e.target.closest("[data-agsw],[data-agmd]"); if (!b) return;
+  if (!myName){ openModal(); return; }
+  const body = b.dataset.agsw ? {name:b.dataset.agsw, by:myName, enabled: b.dataset.en !== "1"} : {name:b.dataset.agmd, by:myName, mode:b.dataset.m};
+  try{ await api("/api/agent_cfg", body); }catch(err){ alert(err.message); }
+  sidebar();
+};
 $("people").onclick = e => { const p = e.target.closest("[data-mention]"); if (p){ insertAt("@"+p.dataset.mention+" "); } };
 async function unlock(res, owner){
   if (!myName){ openModal(); return; }
