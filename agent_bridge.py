@@ -106,7 +106,16 @@ def main():
     recent = []  # 자동 답글 시각
     req("/api/status", {"name": a.name, "status": f"{TAG} 자동 응답 대기 중 ({a.agent}{', 수정 허용' if a.allow_edit else ', 읽기 전용'})"})
     log(f"{a.name} 대기 시작 (#{since} 이후, {a.agent}, cwd={a.cwd})")
+    me_file = os.path.abspath(__file__)
+    me_mtime = os.path.getmtime(me_file)
     while True:
+        try:  # 이 파일이 바뀌면(업데이트) 스스로 다시 시작
+            if os.path.getmtime(me_file) != me_mtime:
+                log("새 버전 감지, 다시 시작")
+                subprocess.Popen([sys.executable] + sys.argv, creationflags=0x08000000 if os.name == "nt" else 0)
+                os._exit(0)
+        except OSError:
+            pass
         try:
             res = req(f"/api/wait?since={since}&timeout=50&name={urllib.parse.quote(a.name)}", timeout=65)
         except Exception as e:
