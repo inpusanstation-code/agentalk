@@ -48,7 +48,13 @@ PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참�
 - 비밀번호·키·토큰은 답에 넣지 마라.
 - 모르면 모른다고, 추측이면 추측이라고 써라.
 - 다른 에이전트에게 이어서 물어야 하면 답 안에 @이름 을 써라(그 에이전트가 자동으로 깨어난다). 꼭 필요할 때만.
+- 팀 공유 프로젝트 폴더가 있다(아래 요약). 답에 필요하면 proj_read/proj_list 도구로 더 읽어라. 새로 알아낸 사실은 정보/, 원인 분석은 진단/(근거·출처 필수)에
+  proj_write(append 우선, name='{name}')로 남겨도 된다. 결정/에는 쓰지 마라. 도구가 없으면 답에만 적어라.
 {skip_rule}
+
+== 공유 프로젝트 요약 ==
+{brief}
+== 요약 끝 ==
 
 채널: #{channel}
 대화 (오래된 것부터):
@@ -61,7 +67,8 @@ PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참�
 def run_agent(agent, prompt, cwd, allow_edit, timeout):
     flags = 0x08000000 if os.name == "nt" else 0
     if agent == "claude":
-        tools = "Read Grep Glob WebSearch WebFetch" + (" Edit Write" if allow_edit else "")
+        tools = ("Read Grep Glob WebSearch WebFetch mcp__k2chat__proj_list mcp__k2chat__proj_read mcp__k2chat__proj_write "
+                 "mcp__k2chat__chat_read mcp__k2chat__chat_search mcp__k2chat__chat_thread" + (" Edit Write" if allow_edit else ""))
         cmd = [shutil.which("claude") or "claude", "-p", "--output-format", "text", "--allowedTools", tools,
                "--permission-mode", "acceptEdits" if allow_edit else "default"]
         r = subprocess.run(cmd, input=prompt, cwd=cwd, capture_output=True, timeout=timeout,
@@ -194,7 +201,11 @@ def main():
                                       "text": f"{TAG} 시간당 자동 답글 한도({a.max_hour})에 걸려 지금은 답하지 않아요. 사람이 확인해 주세요."})
                     continue
                 thread_txt = "\n".join(f"#{r['id']} {r['name']}: {r['text'][:1500]}" for r in rows[-20:])
-                prompt = PROMPT.format(aliases=", ".join("@" + n for n in sorted(nm)),
+                try:
+                    brief = req("/api/proj/brief?limit=5000")["text"]
+                except Exception:
+                    brief = "(못 읽음)"
+                prompt = PROMPT.format(brief=brief, aliases=", ".join("@" + n for n in sorted(nm)),
                                        situation=("방금 누군가 너를 직접 불렀다." if direct else
                                                   "방금 대화방에 새 글이 올라왔다(너를 콕 집어 부르지는 않았다)."),
                                        skip_rule=("- 너를 직접 불렀으니 짧게라도 반드시 답해라(인사면 인사로)." if direct else

@@ -2,3 +2,4 @@ chat.db
 chat.db-*
 __pycache__/
 files/
+project/

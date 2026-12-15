@@ -136,6 +136,22 @@
   .sumP .hd{display:flex;gap:8px;align-items:center;margin-bottom:6px}
   .sumP ul{margin:0;padding-left:18px;color:#c9cfdb;font-size:13px;line-height:1.6}
 
+  /* 프로젝트 폴더 */
+  .pcat{font-size:12px;color:var(--muted);margin:12px 0 6px;display:flex;justify-content:space-between}
+  .pdoc{padding:8px 10px;border-radius:10px;background:var(--panel);border:1px solid var(--line);margin-bottom:6px;cursor:pointer}
+  .pdoc:hover{border-color:var(--accent)}
+  .pdoc .t{font-size:13px}.pdoc .m{font-size:11px;color:var(--muted);margin-top:2px}
+  .md-view{line-height:1.65;font-size:13.5px;word-break:break-word}
+  .md-view h1{font-size:18px;margin:4px 0 10px}.md-view h2{font-size:15px;margin:16px 0 6px;color:#c9d4ff}.md-view h3{font-size:14px;margin:12px 0 4px}
+  .md-view code{background:#11141b;border:1px solid var(--line);border-radius:5px;padding:0 4px;font-size:12.5px}
+  .md-view blockquote{margin:6px 0;padding:4px 10px;border-left:3px solid #3a4157;color:var(--muted)}
+  .md-view hr{border:none;border-top:1px solid var(--line);margin:14px 0}
+  .md-view table{border-collapse:collapse;font-size:12.5px;margin:6px 0}.md-view td,.md-view th{border:1px solid var(--line);padding:4px 8px}
+  .md-view ul{padding-left:20px;margin:4px 0}
+  .pform label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+  .pform input,.pform select,.pform textarea{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:8px 10px;border-radius:9px;font:inherit;outline:none}
+  .pform textarea{min-height:220px;resize:vertical;font-family:Consolas,"Malgun Gothic",monospace;font-size:13px}
+  .pbar{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
   /* 입력 */
   form{padding:10px 24px 16px}
   .replyBar,.attBar{display:none;align-items:center;gap:8px;font-size:12px;color:var(--muted);padding:6px 10px;margin-bottom:6px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
@@ -202,6 +218,7 @@
   <header>
     <h2 id="title"># general</h2>
     <input id="q" placeholder="🔍 검색 (Enter)">
+    <button class="hbtn" id="projBtn">📁 프로젝트</button>
     <button class="hbtn" id="sumBtn">📋 오늘 요약</button>
     <button class="hbtn" id="bell" title="알림: 모든 글 / 나를 부른 글만 / 끔"></button>
     <div id="stat"><i></i><span>연결 중</span></div>
@@ -517,6 +534,74 @@ $("q").onkeydown = async e => {
     `<div class="res" data-res='${esc(JSON.stringify({id:m.id,channel:m.channel}))}'><div class="h">${esc(m.name)} · #${esc(m.channel)} · ${m.time} · #${m.id}</div>
      <div class="x">${esc(m.text).replace(re, s=>`<mark>${s}</mark>`)}</div></div>`).join("") || `<div class="none">결과 없음</div>`, "search", q);
 };
+// ── 프로젝트 폴더 ──
+const CAT_DESC = {"00_개요":"전체 그림·규칙","정보":"확인된 사실","의견":"제안·생각","진단":"원인 분석(근거 필수)","평가":"결과·품질 판단","결정":"사람이 정한 것만"};
+function mdRender(t){
+  const lines = esc(t).split("\n"); let out = [], inList = false, inTbl = false;
+  const inline = x => x.replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>")
+    .replace(/(https?:\/\/[^\s<]+)/g,'<a href="$1" target="_blank">$1</a>');
+  for (const l of lines){
+    if (/^\s*[-*] /.test(l)){ if(!inList){out.push("<ul>");inList=true;} out.push("<li>"+inline(l.replace(/^\s*[-*] /,""))+"</li>"); continue; }
+    if (inList){ out.push("</ul>"); inList=false; }
+    if (/^\|.*\|\s*$/.test(l)){ if (/^\|[\s:|-]+\|\s*$/.test(l)) continue;
+      if(!inTbl){out.push("<table>");inTbl=true;} out.push("<tr>"+l.trim().slice(1,-1).split("|").map(c=>"<td>"+inline(c.trim())+"</td>").join("")+"</tr>"); continue; }
+    if (inTbl){ out.push("</table>"); inTbl=false; }
+    if (/^### /.test(l)) out.push("<h3>"+inline(l.slice(4))+"</h3>");
+    else if (/^## /.test(l)) out.push("<h2>"+inline(l.slice(3))+"</h2>");
+    else if (/^# /.test(l)) out.push("<h1>"+inline(l.slice(2))+"</h1>");
+    else if (/^---\s*$/.test(l)) out.push("<hr>");
+    else if (/^&gt; /.test(l)) out.push("<blockquote>"+inline(l.slice(5))+"</blockquote>");
+    else if (/^&lt;!--.*--&gt;$/.test(l.trim())) out.push(`<div style="font-size:11px;color:var(--muted)">${l.replace(/&lt;!--|--&gt;/g,"")}</div>`);
+    else out.push(l.trim() ? "<div>"+inline(l)+"</div>" : "<div style='height:8px'></div>");
+  }
+  if (inList) out.push("</ul>"); if (inTbl) out.push("</table>");
+  return out.join("");
+}
+async function projList(){
+  const r = await api("/api/proj/list");
+  const html = `<div class="pbar"><button class="send" data-pnew="1">✏ 새 문서</button></div>
+    <div style="font-size:12px;color:var(--muted)">에이전트와 사람이 프로젝트 정보·의견·진단·평가를 쌓는 곳. 변경은 #project 채널에 기록돼요.</div>` +
+    r.cats.map(c => { const ds = r.docs.filter(d=>d.cat===c);
+      return `<div class="pcat"><b>📂 ${esc(c)}</b><span>${esc(CAT_DESC[c]||"")} · ${ds.length}</span></div>` +
+        ds.map(d => `<div class="pdoc" data-pdoc="${esc(d.path)}"><div class="t">${esc(d.title)}</div><div class="m">${esc(d.path.split("/")[1])} · ${d.time}</div></div>`).join("");
+    }).join("");
+  openSide("📁 공유 프로젝트 폴더", html, "proj");
+}
+async function projOpen(path){
+  try{
+    const r = await api(`/api/proj/read?path=${encodeURIComponent(path)}`);
+    openSide("📄 " + path, `<div class="pbar"><button class="ghost" data-pback="1">← 목록</button><button class="send" data-papp="${esc(path)}">➕ 덧붙이기</button>
+      <button class="ghost" data-pedit="${esc(path)}">✎ 고쳐 쓰기</button></div><div class="md-view">${mdRender(r.text)}</div>`, "projdoc", path);
+    projCache[path] = r.text;
+  }catch(e){ alert(e.message); }
+}
+const projCache = {};
+function projForm(mode, path){
+  const cats = Object.keys(CAT_DESC);
+  const head = mode==="create" ? `<label>분류</label><select id="pfCat">${cats.map(c=>`<option ${c==="진단"?"selected":""}>${c}</option>`).join("")}</select>
+      <label>파일 이름</label><input id="pfName" placeholder="예: ST2_스토퍼_불량_20261215">` : `<div style="font-size:13px"><b>${esc(path)}</b></div>`;
+  const pre = mode==="replace" ? (projCache[path]||"") : mode==="create" ? "# 제목\n\n- 작성: " + (myName||"") + ", " + new Date().toLocaleDateString("ko-KR") + "\n- 근거: \n\n" : "";
+  openSide(mode==="create"?"✏ 새 문서":mode==="append"?"➕ 덧붙이기":"✎ 고쳐 쓰기",
+    `<div class="pform">${head}<label>${mode==="append"?"덧붙일 내용 (내 이름·시각이 자동으로 붙어요)":"내용 (마크다운)"}</label>
+     <textarea id="pfText">${esc(pre)}</textarea><div id="pfErr" style="color:var(--danger);font-size:12px;margin-top:6px"></div>
+     <div class="pbar" style="margin-top:10px"><button class="ghost" data-pback="1">취소</button><button class="send" id="pfSave" data-mode="${mode}" data-path="${esc(path||"")}">저장</button></div></div>`, "projform");
+}
+$("projBtn").onclick = projList;
+$("sideBody").addEventListener("click", async e => {
+  const t = e.target.closest("[data-pdoc],[data-pback],[data-pnew],[data-papp],[data-pedit],#pfSave"); if (!t) return;
+  if (t.dataset.pdoc) projOpen(t.dataset.pdoc);
+  else if (t.dataset.pback) projList();
+  else if (t.dataset.pnew) projForm("create");
+  else if (t.dataset.papp) projForm("append", t.dataset.papp);
+  else if (t.dataset.pedit) projForm("replace", t.dataset.pedit);
+  else if (t.id === "pfSave"){
+    if (!myName){ openModal(); return; }
+    const mode = t.dataset.mode;
+    const path = mode==="create" ? $("pfCat").value + "/" + $("pfName").value.trim().replace(/\s+/g,"_") : t.dataset.path;
+    try{ await api("/api/proj/write",{path, name:myName, text:$("pfText").value, mode}); projOpen(path.endsWith(".md")?path:path+".md"); }
+    catch(err){ $("pfErr").textContent = err.message; }
+  }
+});
 $("sumBtn").onclick = async () => {
   const s = await api("/api/summary");
   const ppl = s.people.map(p => `<div class="sumP"><div class="hd">${avatar(p.name,true)}<b>${esc(p.name)}</b>
