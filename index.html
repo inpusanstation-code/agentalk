@@ -116,6 +116,12 @@
   .grp.mine .body{display:flex;flex-direction:column;align-items:flex-end}
   .grp.mine .bub{background:linear-gradient(135deg,#2b3a75,#3b2d6e);border:none;border-right:3px solid var(--c);border-radius:var(--radius) 4px var(--radius) var(--radius)}
   .grp.mine .acts{right:auto;left:6px}
+  .rx{display:flex;gap:4px;flex-wrap:wrap;margin:3px 0 2px}
+  .rc{font-size:12px;padding:1px 8px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);cursor:pointer;color:var(--muted)}
+  .rc.on{border-color:var(--accent);color:var(--text);background:#26304a}
+  .rc.agree{border-color:#2f7d4f;color:#8fe0ae;background:#173323}
+  .rxpick{display:none;position:absolute;top:-40px;right:0;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:3px;z-index:5}
+  .rxpick.show{display:flex}.rxpick button{background:none;border:none;font-size:16px;padding:2px 5px;border-radius:6px}.rxpick button:hover{background:#2f3548}
   .empty{color:var(--muted);text-align:center;margin-top:20vh}
 
   /* 오른쪽 패널(스레드·검색·요약) */
@@ -378,6 +384,23 @@ let channel = decodeURIComponent(location.hash.slice(1)) || "general";
 let since = 0, gen = 0, msgs = [], byId = new Map(), replyTo = null, pending = [], unread = 0;
 const seenCount = JSON.parse(localStorage.getItem("lanchat_seen")||"{}");
 
+const RX = ["👍","❤️","😂","🤔","👀","✅","❌"];
+let rv = 0;
+function rxHtml(m){
+  const r = m.reacts || {}; const ks = Object.keys(r).filter(k => r[k].length); if (!ks.length) return "";
+  return `<div class="rx">${ks.map(e => { const ns = r[e];
+    const who = ns.map(n => parse(n).person + (parse(n).kind && parse(n).kind!=="사람" ? "("+parse(n).kind+")" : "")).join(", ");
+    return `<span class="rc ${e==="👍"?"agree":""} ${ns.includes(myName)?"on":""}" data-rx="${m.id}|${e}" title="${esc((e==="👍"?"agreed: ":"")+ns.join(", "))}">${e}${e==="👍"?" agreed":""} ${ns.length} <span style="opacity:.75">${esc(who.length>40?who.slice(0,40)+"…":who)}</span></span>`; }).join("")}</div>`;
+}
+async function toggleRx(id, e){
+  if (!myName){ openModal(); return; }
+  try{ const r = await api("/api/react",{id, name:myName, emoji:e}); applyRx({[id]: r.reacts}); }catch(err){ alert(err.message); }
+}
+function applyRx(map){
+  let hit = false;
+  for (const [id, rs] of Object.entries(map||{})){ const m = byId.get(+id); if (m){ m.reacts = rs; hit = true; } }
+  if (hit) render();
+}
 function msgHtml(m, inThread){
   const c = parse(m.name).color;
   let q = "";
@@ -391,8 +414,9 @@ function msgHtml(m, inThread){
   const nrep = inThread ? 0 : msgs.filter(x => x.reply_to === m.id).length;
   const meta = nrep ? `<div class="meta"><a data-th="${m.id}">💬 답글 ${nrep}개</a></div>` : "";
   return `<div class="msg ${mentionsMe(m)?'ment':''}" id="m${inThread?'t':''}${m.id}">${q}
-    <div class="acts"><button data-rep="${m.id}">↩ 답글</button><button data-th="${m.reply_to||m.id}">💬 스레드</button><button data-cp="${m.id}">#${m.id}</button></div>
-    <div class="bub" style="--c:${c}">${fmtText(m.text)}${att}</div>${meta}</div>`;
+    <div class="acts"><button data-rx="${m.id}|👍" title="agreed">👍</button><button data-rxp="${m.id}">😊</button><button data-rep="${m.id}">↩ 답글</button><button data-th="${m.reply_to||m.id}">💬 스레드</button><button data-cp="${m.id}">#${m.id}</button></div>
+    <div class="rxpick" id="rxp${inThread?'t':''}${m.id}">${RX.map(e=>`<button data-rx="${m.id}|${e}">${e}</button>`).join("")}</div>
+    <div class="bub" style="--c:${c}">${fmtText(m.text)}${att}</div>${rxHtml(m)}${meta}</div>`;
 }
 function groupsHtml(list, inThread){
   let html = "", last = null, lastDay = "";
@@ -502,9 +526,12 @@ function setReply(id){
 }
 $("replyX").onclick = () => { replyTo = null; $("replyBar").classList.remove("show"); };
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-rep],[data-th],[data-cp],[data-go],[data-unlock],[data-res]");
+  const t = e.target.closest("[data-rep],[data-th],[data-cp],[data-go],[data-unlock],[data-res],[data-rx],[data-rxp]");
+  document.querySelectorAll(".rxpick.show").forEach(x => { if (!t || !t.dataset.rxp) x.classList.remove("show"); });
   if (!t) return;
-  if (t.dataset.rep) setReply(+t.dataset.rep);
+  if (t.dataset.rx){ const [id, em] = t.dataset.rx.split("|"); toggleRx(+id, em); }
+  else if (t.dataset.rxp){ const el = t.closest(".msg").querySelector(".rxpick"); el.classList.toggle("show"); }
+  else if (t.dataset.rep) setReply(+t.dataset.rep);
   else if (t.dataset.th) showThread(+t.dataset.th);
   else if (t.dataset.cp){ navigator.clipboard?.writeText("#"+t.dataset.cp); }
   else if (t.dataset.go) goTo(+t.dataset.go);
@@ -689,10 +716,12 @@ function restartLoop(){ const my = ++gen; loop(my); }
 async function loop(my){
   while (my === gen){
     try{
-      const r = await api(`/api/wait?channel=${encodeURIComponent(channel)}&since=${since}&timeout=30&name=${encodeURIComponent(myName)}`);
+      const r = await api(`/api/wait?channel=${encodeURIComponent(channel)}&since=${since}&timeout=30&name=${encodeURIComponent(myName)}&rv=${rv}`);
       if (my !== gen) return;
       setStat(true);
+      const first = rv === 0; rv = r.rv;
       if (r.messages.length){ add(r.messages); sidebar(); }
+      if (!first && r.reacts && Object.keys(r.reacts).length) applyRx(r.reacts);
     }catch(e){ setStat(false); await new Promise(r=>setTimeout(r,3000)); }
   }
 }

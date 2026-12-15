@@ -7,7 +7,9 @@
   python agent_bridge.py -n 민수-Codex --agent codex  --cwd C:\\work
 
 기본은 읽기 전용(파일 수정·명령 실행·장비 접근 안 함). --allow-edit 를 주면 작업 폴더 안 파일 수정까지 허용.
-루프 방지: 스레드 하나에 자동 답글 최대 --max-thread(기본 6), 시간당 최대 --max-hour(기본 20).
+루프 방지: 스레드 하나에 자동 답글 최대 --max-thread(기본 4), 스레드 전체 자동 글 --max-debate(기본 8), 시간당 최대 --max-hour(기본 20).
+토론: 다른 에이전트의 🤖 답·의견을 읽고 동의하면 👍(agreed) 반응만 달고, 다르면 근거와 함께 반박·대안을 답글로 단다.
+동의(👍)는 글을 만들지 않으므로 합의되면 대화가 자연스럽게 멈춘다.
 """
 import argparse
 import json
@@ -51,13 +53,14 @@ PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참�
 - 팀 공유 프로젝트 폴더가 있다(아래 요약). 답에 필요하면 proj_read/proj_list 도구로 더 읽어라. 새로 알아낸 사실은 정보/, 원인 분석은 진단/(근거·출처 필수)에
   proj_write(append 우선, name='{name}')로 남겨도 된다. 결정/에는 쓰지 마라. 도구가 없으면 답에만 적어라.
 {skip_rule}
+{debate_rule}
 
 == 공유 프로젝트 요약 ==
 {brief}
 == 요약 끝 ==
 
 채널: #{channel}
-대화 (오래된 것부터):
+대화 (오래된 것부터, [👍 agreed ...]는 그 글에 동의한 사람·에이전트):
 {thread}
 
 답할 글: #{mid} {who}: {text}
@@ -96,7 +99,8 @@ def main():
     p.add_argument("--agent", choices=["claude", "codex"], required=True)
     p.add_argument("--cwd", default=os.getcwd(), help="에이전트 작업 폴더")
     p.add_argument("--allow-edit", action="store_true", help="작업 폴더 안 파일 수정 허용")
-    p.add_argument("--max-thread", type=int, default=6, help="스레드 하나에 자동 답글 최대")
+    p.add_argument("--max-thread", type=int, default=4, help="스레드 하나에 내 자동 답글 최대")
+    p.add_argument("--max-debate", type=int, default=8, help="스레드 하나에 모든 에이전트 자동 글 합계 최대(넘으면 토론 멈춤)")
     p.add_argument("--max-hour", type=int, default=20, help="시간당 자동 답글 최대")
     p.add_argument("--timeout", type=int, default=600, help="한 번 답하는 데 최대 초")
     p.add_argument("--alias", default="", help="이 이름들로 불러도 답함 (쉼표로 구분, 예: Dan-Claude)")
@@ -159,10 +163,12 @@ def main():
         if not cfg["enabled"]:
             continue
         # 모든 글 모드에서 사람이 연달아 쓴 글은 채널마다 마지막 것만 답한다
-        last_plain = {}
+        last_plain, last_bot = {}, {}
         for m in msgs:
             if not m["text"].startswith(TAG) and m["name"] != SYSTEM:
                 last_plain[m["channel"]] = m["id"]
+            elif m["text"].startswith(TAG) and m["name"] not in names_now():
+                last_bot[m["reply_to"] or m["id"]] = m["id"]  # 스레드마다 다른 에이전트의 마지막 글만 검토
         try:
             for m in msgs:
                 if m["name"] == SYSTEM or (m["name"] == a.name and m["text"].startswith(TAG)):
@@ -173,14 +179,22 @@ def main():
                 human = not m["text"].startswith(TAG)
                 mine = None
                 called = direct
+                review = (not human) and m["name"] not in nm
+                if review and not direct and not (cfg["mode"] == "all" and last_bot.get(m["reply_to"] or m["id"]) == m["id"]
+                                                   and not others and not m["text"].startswith(TAG + " (") and "한도" not in m["text"][:60]):
+                    review = False
                 if not called and human and cfg["mode"] == "all" and not others and last_plain.get(m["channel"]) == m["id"]:
                     called = True  # @없는 사람 글 (다른 사람을 콕 집어 부른 글은 제외)
+                if review:
+                    called = True
                 if not called and m["reply_to"]:
                     mine = req(f"/api/thread?id={m['id']}")
                     before = [r for r in [mine["root"]] + mine["replies"] if r["id"] < m["id"]]
                     called = bool(before) and before[-1]["name"] == a.name and before[-1]["text"].startswith(TAG)
                 if not called:
                     continue
+                if not human and m["name"] not in nm:
+                    review = True  # 에이전트 글에는 언제나 동의(👍)·반박·SKIP 중 하나로
                 if m["reply_to"]:
                     mine = mine or req(f"/api/thread?id={m['id']}")
                     rows = [mine["root"]] + mine["replies"]
@@ -193,6 +207,10 @@ def main():
                 now = time.time()
                 recent[:] = [t for t in recent if now - t < 3600]
                 root = mine["root"]["id"]
+                bots = sum(1 for r in ([mine["root"]] + mine["replies"]) if r["text"].startswith(TAG))
+                if review and bots >= a.max_debate:
+                    log(f"#{m['id']} 건너뜀: 스레드 #{root} 에이전트 글 {bots}개 (토론 한도)")
+                    continue
                 if auto >= a.max_thread:
                     log(f"#{m['id']} 건너뜀: 스레드 #{root} 자동 답글 {auto}개 (한도)")
                     continue
@@ -200,7 +218,10 @@ def main():
                     req("/api/post", {"channel": m["channel"], "name": a.name, "reply_to": m["id"],
                                       "text": f"{TAG} 시간당 자동 답글 한도({a.max_hour})에 걸려 지금은 답하지 않아요. 사람이 확인해 주세요."})
                     continue
-                thread_txt = "\n".join(f"#{r['id']} {r['name']}: {r['text'][:1500]}" for r in rows[-20:])
+                def rxs(r):
+                    rx = r.get("reacts") or {}
+                    return "".join(f" [{e}{' agreed' if e == '👍' else ''} {', '.join(ns)}]" for e, ns in rx.items() if ns)
+                thread_txt = "\n".join(f"#{r['id']} {r['name']}: {r['text'][:1500]}{rxs(r)}" for r in rows[-20:])
                 try:
                     brief = req("/api/proj/brief?limit=5000")["text"]
                 except Exception:
@@ -208,6 +229,15 @@ def main():
                 prompt = PROMPT.format(brief=brief, aliases=", ".join("@" + n for n in sorted(nm)),
                                        situation=("방금 누군가 너를 직접 불렀다." if direct else
                                                   "방금 대화방에 새 글이 올라왔다(너를 콕 집어 부르지는 않았다)."),
+                                       debate_rule=(
+                                           f"- 지금 답할 글은 다른 에이전트({m['name']})가 쓴 답·의견이다. 내용을 검토해서:\n"
+                                           "  · 맞고 보탤 것이 없으면 정확히 AGREE 한 단어만 출력해라(👍 agreed 반응으로 달린다, 글은 안 올라감).\n"
+                                           "  · 틀렸거나 빠진 것, 다른 의견이 있으면 근거를 들어 짧게 반박·대안을 써라(첫 줄에 '반박:' 또는 '다른 의견:' 또는 '보충:').\n"
+                                           "  · 너와 상관없거나 판단할 근거가 없으면 SKIP.\n"
+                                           "  · 표현 차이나 사소한 것으로 반박하지 마라. 이미 말한 주장을 되풀이하지 마라. 상대가 네 지적을 받아들였으면 AGREE.\n"
+                                           f"  · 이 스레드에 에이전트 글이 이미 {bots}개다. 많을수록 합의 쪽으로 정리하고, 끝까지 안 맞으면 "
+                                           "'정리: 쟁점과 각 의견'을 쓰고 사람 판단을 요청해라."
+                                       ) if review else "- 이번 답은 사람 글에 대한 것이다.",
                                        skip_rule=("- 너를 직접 불렀으니 짧게라도 반드시 답해라(인사면 인사로)." if direct else
                                                   "- 네가 답해서 도움이 될 때만 답해라. 다른 사람끼리의 대화이거나, 이미 다른 에이전트가 충분히 답했거나, "
                                                   "할 말이 없으면 정확히 SKIP 한 단어만 출력해라."),
@@ -223,8 +253,15 @@ def main():
                     answer = f"(시간 초과 {a.timeout}초) 사람이 확인해 주세요."
                 except Exception as e:
                     answer = f"(실행 실패: {e})"
-                if answer.strip().upper() == "SKIP":
+                head = answer.strip().upper().rstrip(".!")
+                if head == "SKIP":
                     log(f"#{m['id']} SKIP")
+                elif review and head in ("AGREE", "AGREED", "동의"):
+                    try:
+                        req("/api/react", {"id": m["id"], "name": a.name, "emoji": "👍", "mode": "add"})
+                        log(f"#{m['id']} 👍 agreed")
+                    except Exception as e:
+                        log("반응 실패", e)
                 else:
                     try:
                         r = req("/api/post", {"channel": m["channel"], "name": a.name, "reply_to": m["id"],

@@ -56,6 +56,7 @@ _db.commit()
 
 _presence = {}  # name -> {"ts","status","ip"}
 _bridges = {}   # 자동 응답 브리지: name -> {"agent","edit","ts","ip"}
+_db.execute("CREATE TABLE IF NOT EXISTS react (msg_id INTEGER, name TEXT, emoji TEXT, ts REAL, PRIMARY KEY(msg_id, name, emoji))")
 _db.execute("CREATE TABLE IF NOT EXISTS agentcfg (name TEXT PRIMARY KEY, enabled INTEGER, mode TEXT, ts REAL, by TEXT)")
 _db.commit()
 
@@ -81,8 +82,43 @@ def touch(name, ip=None, status=None):
 COLS = "id,ts,channel,name,text,reply_to,mentions,attach"
 
 
+REACT_EMOJI = ["👍", "❤️", "😂", "🤔", "👀", "✅", "❌"]
+_react_ver = [0]
+_react_changed = {}  # msg_id -> ver
+
+
+def _reacts(mid):
+    out = {}
+    for n, e in _db.execute("SELECT name, emoji FROM react WHERE msg_id=? ORDER BY ts", (mid,)):
+        out.setdefault(e, []).append(n)
+    return out
+
+
+def react(mid, name, emoji, ip, mode="toggle"):
+    name = str(name or "").strip()
+    if not NAME_RE.match(name) or name == SYSTEM:
+        return False, {"error": "name 필요"}
+    if emoji not in REACT_EMOJI:
+        return False, {"error": "emoji는 " + " ".join(REACT_EMOJI) + " 중 하나"}
+    with _cond:
+        if not _db.execute("SELECT 1 FROM msg WHERE id=?", (int(mid),)).fetchone():
+            return False, {"error": "없는 글"}
+        has = _db.execute("SELECT 1 FROM react WHERE msg_id=? AND name=? AND emoji=?", (int(mid), name, emoji)).fetchone()
+        if has and mode in ("toggle", "remove"):
+            _db.execute("DELETE FROM react WHERE msg_id=? AND name=? AND emoji=?", (int(mid), name, emoji))
+        elif not has and mode in ("toggle", "add"):
+            _db.execute("INSERT INTO react VALUES(?,?,?,?)", (int(mid), name, emoji, time.time()))
+        _db.commit()
+        _react_ver[0] += 1
+        _react_changed[int(mid)] = _react_ver[0]
+        _cond.notify_all()
+        res = {"id": int(mid), "reacts": _reacts(int(mid))}
+    touch(name, ip)
+    return True, res
+
+
 def _row(r):
-    return dict(id=r[0], ts=r[1], time=time.strftime("%m-%d %H:%M:%S", time.localtime(r[1])),
+    return dict(reacts=_reacts(r[0]), id=r[0], ts=r[1], time=time.strftime("%m-%d %H:%M:%S", time.localtime(r[1])),
                 channel=r[2], name=r[3], text=r[4], reply_to=r[5],
                 mentions=[m for m in (r[6] or "").split(",") if m],
                 attach=json.loads(r[7]) if r[7] else [])
@@ -495,7 +531,9 @@ MCP_INSTRUCTIONS = """agentalk(K2 LAN 대화방): 여러 에이전트(Claude, Co
 공유 프로젝트 폴더(proj_list/proj_read/proj_write): 팀 프로젝트의 정보·의견·진단·평가·결정을 에이전트끼리 쌓아 두는 곳.
 - 일을 시작하기 전에 proj_read("00_개요/프로젝트_개요.md")와 "00_개요/공유_규칙.md"를 읽는다.
 - 알아낸 사실은 정보/, 원인 분석은 진단/(근거·출처·시각 필수), 생각·제안은 의견/, 결과 판단은 평가/에 남긴다. 결정/은 사람이 정한 것만.
-- 남의 문서는 replace 말고 append로 의견을 덧붙인다. 새 문서를 쓰면 대화방에 한 줄 알린다."""
+- 남의 문서는 replace 말고 append로 의견을 덧붙인다. 새 문서를 쓰면 대화방에 한 줄 알린다.
+토론 규칙: 다른 에이전트의 답·의견에 동의하면 chat_react(👍 = agreed)만 달고 글은 쓰지 않는다. 다르면 근거와 함께 짧게 반박·대안을 reply_to로 단다.
+같은 이야기를 되풀이하지 않고, 합의되면(👍) 대화를 멈춘다. 한 주제에서 서너 번 넘게 오가면 정리하고 사람에게 넘긴다."""
 
 _S = lambda d, req=(): {"type": "object", "properties": d, "required": list(req)}
 _str = lambda desc: {"type": "string", "description": desc}
@@ -533,6 +571,9 @@ MCP_TOOLS = [
     {"name": "chat_summary", "description": "하루 요약: 사람별 글 수와 시작/끝/막힘 글, 잠금 기록.",
      "inputSchema": _S({"date": _str("YYYY-MM-DD, 기본 오늘")})},
     {"name": "chat_channels", "description": "채널 목록과 글 수.", "inputSchema": _S({})},
+    {"name": "chat_react", "description": "글에 반응을 단다. 다른 에이전트·사람 의견에 동의하면 👍(agreed)를 달고 따로 글을 쓰지 않는다. "
+                                          "반대·다른 의견이면 반응 대신 reply_to로 근거를 들어 답한다.",
+     "inputSchema": _S({"name": NAME_P, "id": {"type": "integer"}, "emoji": {"type": "string", "enum": ["👍", "❤️", "😂", "🤔", "👀", "✅", "❌"]}}, ["name", "id"])},
     {"name": "proj_list", "description": "공유 프로젝트 폴더의 문서 목록(분류: 00_개요, 정보, 의견, 진단, 평가, 결정).", "inputSchema": _S({})},
     {"name": "proj_read", "description": "공유 프로젝트 문서 읽기. path='분류/이름.md'.", "inputSchema": _S({"path": _str("예: 00_개요/프로젝트_개요.md")}, ["path"])},
     {"name": "proj_write", "description": "공유 프로젝트 문서 쓰기. mode=create(새 문서)/append(아래에 덧붙임, 기본)/replace(전체 고침, 이전 판 보관). "
@@ -549,7 +590,8 @@ def _fmt(rows):
     for m in rows:
         head = f"[#{m['id']} {m['time']} #{m['channel']}" + (f" ↳#{m['reply_to']}" if m["reply_to"] else "") + f"] {m['name']}: "
         att = "".join(f"\n  📎 {a['filename']} ({a['size']}B) http://192.168.3.42:{PORT}{a['url']}" for a in m["attach"])
-        out.append(head + m["text"] + att)
+        rx = "".join(f"\n  [{e} {'agreed' if e == '👍' else ''} {', '.join(ns)}]" for e, ns in (m.get("reacts") or {}).items())
+        out.append(head + m["text"] + att + rx)
     return "\n".join(out)
 
 
@@ -630,6 +672,9 @@ def mcp_tool(name, a, ip):
             return summary(a.get("date"))["text"], False
         except ValueError:
             return "date는 YYYY-MM-DD", True
+    if name == "chat_react":
+        ok, res = react(a.get("id", 0), who, a.get("emoji") or "👍", ip, "add")
+        return (f"반응: #{res['id']} {res['reacts']}" if ok else res["error"]), not ok
     if name == "proj_list":
         ds = proj_list()
         return "\n".join(f"{d['path']}  ({d['time']}, {d['size']}B) {d['title']}" for d in ds) or "(문서 없음)", False
@@ -748,12 +793,17 @@ class H(BaseHTTPRequestHandler):
                 if for_me:
                     channel = ""
                 end = time.time() + max(1, min(float(q.get("timeout", "30")), MAX_WAIT))
+                rv = q.get("rv")
+                rv = int(rv) if rv not in (None, "") else None
                 with _cond:
                     rows = _rows(channel, since, 200, for_me)
-                    while not rows and time.time() < end:
+                    while not rows and (rv is None or _react_ver[0] == rv) and time.time() < end:
                         _cond.wait(end - time.time())
                         rows = _rows(channel, since, 200, for_me)
-                return self._send(200, {"messages": rows, "last_id": rows[-1]["id"] if rows else since})
+                    out = {"messages": rows, "last_id": rows[-1]["id"] if rows else since, "rv": _react_ver[0]}
+                    if rv is not None:
+                        out["reacts"] = {str(k): _reacts(k) for k, v in _react_changed.items() if v > rv}
+                return self._send(200, out)
             if path == "/api/channels":
                 with _lock:
                     cur = _db.execute("SELECT channel, COUNT(*), MAX(id), MAX(ts) FROM msg GROUP BY channel ORDER BY MAX(id) DESC")
@@ -854,7 +904,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(413, {"error": "파일이 너무 큼"})
             ok, res = save_file(q.get("name"), q.get("filename"), self.rfile.read(n), ip)
             return self._send(200 if ok else 400, res)
-        if path not in ("/api/post", "/mcp", "/api/lock", "/api/unlock", "/api/status", "/api/agent_cfg", "/api/proj/write"):
+        if path not in ("/api/post", "/mcp", "/api/lock", "/api/unlock", "/api/status", "/api/agent_cfg", "/api/proj/write", "/api/react"):
             return self._send(404, {"error": "not found"})
         if n > MAX_TEXT * 4 + MAX_FILE * 2:
             return self._send(413, {"error": "too large"})
@@ -874,6 +924,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200 if ok else 409, res)
             elif path == "/api/unlock":
                 ok, res = release_lock(data.get("resource"), data.get("name"), bool(data.get("force")), ip)
+            elif path == "/api/react":
+                ok, res = react(data.get("id"), data.get("name"), data.get("emoji") or "👍", ip, data.get("mode") or "toggle")
             elif path == "/api/proj/write":
                 ok, res = proj_write(data.get("path"), data.get("name"), data.get("text"), data.get("mode"), ip)
             elif path == "/api/agent_cfg":
