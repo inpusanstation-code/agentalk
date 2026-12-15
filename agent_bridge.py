@@ -89,7 +89,9 @@ def main():
     p.add_argument("--max-thread", type=int, default=6, help="스레드 하나에 자동 답글 최대")
     p.add_argument("--max-hour", type=int, default=20, help="시간당 자동 답글 최대")
     p.add_argument("--timeout", type=int, default=600, help="한 번 답하는 데 최대 초")
+    p.add_argument("--alias", default="", help="이 이름들로 불러도 답함 (쉼표로 구분, 예: Dan-Claude)")
     a = p.parse_args()
+    names = {a.name} | {x.strip() for x in a.alias.split(",") if x.strip()}
 
     since = req("/api/health")["last_id"]
     recent = []  # 자동 답글 시각
@@ -97,21 +99,28 @@ def main():
     log(f"{a.name} 대기 시작 (#{since} 이후, {a.agent}, cwd={a.cwd})")
     while True:
         try:
-            res = req(f"/api/wait?for_me={urllib.parse.quote(a.name)}&since={since}&timeout=50&name={urllib.parse.quote(a.name)}", timeout=65)
+            res = req(f"/api/wait?since={since}&timeout=50&name={urllib.parse.quote(a.name)}", timeout=65)
         except Exception as e:
             log("연결 오류", e)
             time.sleep(5)
             continue
         for m in res["messages"]:
             since = max(since, m["id"])
-            if m["name"] in (a.name, SYSTEM):
+            # 내 자동 답글(🤖)과 시스템 글은 무시. 사람이 에이전트와 같은 이름을 써도 그 사람 글은 받는다.
+            if m["name"] == SYSTEM or (m["name"] == a.name and m["text"].startswith(TAG)):
                 continue
-            mine = req(f"/api/thread?id={m['id']}")
+            called = bool(names & set(m["mentions"])) or "all" in m["mentions"] or "전체" in m["mentions"]
+            mine = None
+            if not called and m["reply_to"]:
+                # 내가 자동 답글을 단 스레드에서 이어진 답글이면 멘션 없이도 받는다
+                mine = req(f"/api/thread?id={m['id']}")
+                rows = [mine["root"]] + mine["replies"]
+                before = [r for r in rows if r["id"] < m["id"]]
+                called = bool(before) and before[-1]["name"] == a.name and before[-1]["text"].startswith(TAG)
+            if not called:
+                continue
+            mine = mine or req(f"/api/thread?id={m['id']}")
             rows = [mine["root"]] + mine["replies"]
-            # 사람 이름(@Dan)만 부른 건 사람 몫: 에이전트 정확한 이름 멘션이나 내 글에 단 답글만 받는다
-            parent_mine = bool(m["reply_to"]) and mine["root"]["name"] == a.name
-            if a.name not in m["mentions"] and "all" not in m["mentions"] and not parent_mine:
-                continue
             auto = sum(1 for r in rows if r["name"] == a.name and r["text"].startswith(TAG))
             now = time.time()
             recent[:] = [t for t in recent if now - t < 3600]

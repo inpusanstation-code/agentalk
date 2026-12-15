@@ -33,7 +33,10 @@ if ($Mcp -and $agentCmd) {
 
 # 켜기 / 끄기 파일
 $pw = $py.Source
-$on = @("@echo off", "rem agentalk 켜기", "call `"$D\agentalk_끄기.bat`" >nul 2>nul")
+$on = @("@echo off", "rem agentalk 켜기", "call `"$D\agentalk_끄기.bat`" >nul 2>nul",
+        "rem 켤 때마다 서버에서 최신 프로그램 받기(실패하면 있던 것 사용)",
+        "curl.exe -s -f -o `"$D\agent_bridge.py.new`" $Server/agent_bridge.py && move /y `"$D\agent_bridge.py.new`" `"$D\agent_bridge.py`" >nul",
+        "curl.exe -s -f -o `"$D\notify.py.new`" $Server/notify.py && move /y `"$D\notify.py.new`" `"$D\notify.py`" >nul")
 if ($Bridge -and $agentCmd) {
     $edit = if ($AllowEdit) { " --allow-edit" } else { "" }
     $on += "start `"`" `"$pw`" `"$D\agent_bridge.py`" -n `"$Name`" --agent $Agent --cwd `"$Folder`"$edit"
@@ -65,7 +68,7 @@ if ($Autostart) {
 } elseif (Test-Path $auto) { Remove-Item $auto }
 
 Say "  [4] 켜는 중..."
-if ($on.Count -gt 3) { Start-Process "$D\agentalk_켜기.bat" -WindowStyle Hidden -WorkingDirectory $D }
+if ($on.Count -gt 6) { Start-Process "$D\agentalk_켜기.bat" -WindowStyle Hidden -WorkingDirectory $D }
 Start-Sleep 3
 try {
     $me2 = (Invoke-RestMethod "$Server/api/presence").people | Where-Object name -eq $Name
