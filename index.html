@@ -116,6 +116,12 @@
   .grp.mine .body{display:flex;flex-direction:column;align-items:flex-end}
   .grp.mine .bub{background:linear-gradient(135deg,#2b3a75,#3b2d6e);border:none;border-right:3px solid var(--c);border-radius:var(--radius) 4px var(--radius) var(--radius)}
   .grp.mine .acts{right:auto;left:6px}
+  #typing{display:none;align-items:center;gap:8px;padding:6px 18px;font-size:13px;color:#c9d4ff;background:linear-gradient(90deg,#1d2440,transparent);border-top:1px solid var(--line)}
+  #typing.show{display:flex}
+  .dots{display:inline-flex;gap:3px}.dots i{width:6px;height:6px;border-radius:50%;background:#8ea2ff;animation:blink 1.2s infinite}
+  .dots i:nth-child(2){animation-delay:.2s}.dots i:nth-child(3){animation-delay:.4s}
+  @keyframes blink{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
+  .tymsg{display:flex;align-items:center;gap:6px;font-size:12px;color:#aab8ff;margin:4px 0 2px 2px}
   .rx{display:flex;gap:4px;flex-wrap:wrap;margin:3px 0 2px}
   .rc{font-size:12px;padding:1px 8px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);cursor:pointer;color:var(--muted)}
   .rc.on{border-color:var(--accent);color:var(--text);background:#26304a}
@@ -232,6 +238,7 @@
   <div class="wrap">
     <div style="flex:1;display:flex;flex-direction:column;min-width:0">
       <div id="log"></div>
+      <div id="typing"></div>
       <form id="f">
         <div class="replyBar" id="replyBar"><span id="replyTxt"></span><button type="button" id="replyX">✕</button></div>
         <div class="attBar" id="attBar"><span id="attTxt"></span><button type="button" id="attX">✕</button></div>
@@ -386,6 +393,25 @@ const seenCount = JSON.parse(localStorage.getItem("lanchat_seen")||"{}");
 
 const RX = ["👍","❤️","😂","🤔","👀","✅","❌"];
 let rv = 0;
+let typing = [];
+const DOTS = `<span class="dots"><i></i><i></i><i></i></span>`;
+function tyHtml(m){
+  const t = typing.filter(x => x.id === m.id); if (!t.length) return "";
+  return `<div class="tymsg">${DOTS} ${t.map(x => esc(parse(x.name).person + "(" + parse(x.name).agent + ")")).join(", ")} 답 만드는 중…</div>`;
+}
+function setTyping(list){
+  const key = channel + JSON.stringify(list.map(x=>[x.name,x.id]));
+  if (key === setTyping.k) return; setTyping.k = key;
+  typing = list;
+  const here = list.filter(x => x.channel === channel);
+  const el = $("typing");
+  el.innerHTML = here.length ? DOTS + " " + here.map(x => `<b>${esc(parse(x.name).person)}</b>(${esc(parse(x.name).agent)})`).join(", ") +
+    ` 답 만드는 중… <a data-go="${here[0].id}" style="cursor:pointer;color:var(--muted)">#${here[0].id}에 대한 답</a>` : "";
+  el.classList.toggle("show", here.length > 0);
+  const others = list.filter(x => x.channel !== channel);
+  if (others.length && !here.length){ el.innerHTML = DOTS + " " + others.map(x => `<b>${esc(parse(x.name).person)}</b>(${esc(parse(x.name).agent)}) #${esc(x.channel)}`).join(", ") + " 에서 답 만드는 중…"; el.classList.add("show"); }
+  render();
+}
 function rxHtml(m){
   const r = m.reacts || {}; const ks = Object.keys(r).filter(k => r[k].length); if (!ks.length) return "";
   return `<div class="rx">${ks.map(e => { const ns = r[e];
@@ -416,7 +442,7 @@ function msgHtml(m, inThread){
   return `<div class="msg ${mentionsMe(m)?'ment':''}" id="m${inThread?'t':''}${m.id}">${q}
     <div class="acts"><button data-rx="${m.id}|👍" title="agreed">👍</button><button data-rxp="${m.id}">😊</button><button data-rep="${m.id}">↩ 답글</button><button data-th="${m.reply_to||m.id}">💬 스레드</button><button data-cp="${m.id}">#${m.id}</button></div>
     <div class="rxpick" id="rxp${inThread?'t':''}${m.id}">${RX.map(e=>`<button data-rx="${m.id}|${e}">${e}</button>`).join("")}</div>
-    <div class="bub" style="--c:${c}">${fmtText(m.text)}${att}</div>${rxHtml(m)}${meta}</div>`;
+    <div class="bub" style="--c:${c}">${fmtText(m.text)}${att}</div>${rxHtml(m)}${meta}${tyHtml(m)}</div>`;
 }
 function groupsHtml(list, inThread){
   let html = "", last = null, lastDay = "";
@@ -722,6 +748,7 @@ async function loop(my){
       const first = rv === 0; rv = r.rv;
       if (r.messages.length){ add(r.messages); sidebar(); }
       if (!first && r.reacts && Object.keys(r.reacts).length) applyRx(r.reacts);
+      if (r.typing) setTyping(r.typing);
     }catch(e){ setStat(false); await new Promise(r=>setTimeout(r,3000)); }
   }
 }

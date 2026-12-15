@@ -74,8 +74,28 @@ def touch(name, ip=None, status=None):
         p["ts"] = time.time()
         if ip:
             p["ip"] = ip
-        if status is not None:
+        if status is not None and p["status"] != str(status)[:120]:
             p["status"] = str(status)[:120]
+            if "답 만드는 중" in p["status"] or p.get("typing"):
+                p["typing"] = "답 만드는 중" in p["status"]
+                _react_ver[0] += 1  # 기다리는 화면을 깨워 '답 만드는 중' 표시를 바로 바꾼다
+                _cond.notify_all()
+
+
+TYPING_RE = re.compile(r"#(\d+) 답 만드는 중")
+
+
+def _typing():
+    """_lock 잡은 상태에서 호출. 지금 답을 만드는 에이전트와 그 글."""
+    now, out = time.time(), []
+    for n, p in _presence.items():
+        mm = TYPING_RE.search(p.get("status", ""))
+        if mm and now - p["ts"] < 900:
+            r = _db.execute("SELECT channel, reply_to FROM msg WHERE id=?", (int(mm.group(1)),)).fetchone()
+            if r:
+                out.append({"name": n, "id": int(mm.group(1)), "channel": r[0], "root": r[1] or int(mm.group(1)),
+                            "since": int(now - p.get("tts", now))})
+    return out
 
 
 # ── 메시지 ──
@@ -800,7 +820,8 @@ class H(BaseHTTPRequestHandler):
                     while not rows and (rv is None or _react_ver[0] == rv) and time.time() < end:
                         _cond.wait(end - time.time())
                         rows = _rows(channel, since, 200, for_me)
-                    out = {"messages": rows, "last_id": rows[-1]["id"] if rows else since, "rv": _react_ver[0]}
+                    out = {"messages": rows, "last_id": rows[-1]["id"] if rows else since, "rv": _react_ver[0],
+                           "typing": _typing()}
                     if rv is not None:
                         out["reacts"] = {str(k): _reacts(k) for k, v in _react_changed.items() if v > rv}
                 return self._send(200, out)
