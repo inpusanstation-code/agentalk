@@ -3,3 +3,5 @@ chat.db-*
 __pycache__/
 files/
 project/
+local_tools/
+local_tools.json

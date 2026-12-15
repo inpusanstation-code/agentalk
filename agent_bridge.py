@@ -54,6 +54,7 @@ PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참�
   proj_write(append 우선, name='{name}')로 남겨도 된다. 결정/에는 쓰지 마라. 도구가 없으면 답에만 적어라.
 {skip_rule}
 {debate_rule}
+{local_rule}
 
 == 공유 프로젝트 요약 ==
 {brief}
@@ -67,12 +68,26 @@ PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참�
 """
 
 
+LOCAL_TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local_tools.json")
+
+
+def local_tools():
+    """이 PC에만 있는 추가 도구(선택): local_tools.json {"allow": ["Bash(python ...:*)"], "prompt": "..."}.
+    켜 둔 채로 고쳐도 다음 답부터 반영."""
+    try:
+        with open(LOCAL_TOOLS, encoding="utf-8") as f:
+            d = json.load(f)
+        return [str(x) for x in d.get("allow", [])], str(d.get("prompt", ""))
+    except (OSError, ValueError):
+        return [], ""
+
+
 def run_agent(agent, prompt, cwd, allow_edit, timeout):
     flags = 0x08000000 if os.name == "nt" else 0
     if agent == "claude":
         tools = ("Read Grep Glob WebSearch WebFetch mcp__k2chat__proj_list mcp__k2chat__proj_read mcp__k2chat__proj_write "
                  "mcp__k2chat__chat_read mcp__k2chat__chat_search mcp__k2chat__chat_thread" + (" Edit Write" if allow_edit else ""))
-        cmd = [shutil.which("claude") or "claude", "-p", "--output-format", "text", "--allowedTools", tools,
+        cmd = [shutil.which("claude") or "claude", "-p", "--output-format", "text", "--allowedTools", tools, *local_tools()[0],
                "--permission-mode", "acceptEdits" if allow_edit else "default"]
         r = subprocess.run(cmd, input=prompt, cwd=cwd, capture_output=True, timeout=timeout,
                            encoding="utf-8", errors="replace", creationflags=flags)
@@ -226,7 +241,8 @@ def main():
                     brief = req("/api/proj/brief?limit=5000")["text"]
                 except Exception:
                     brief = "(못 읽음)"
-                prompt = PROMPT.format(brief=brief, aliases=", ".join("@" + n for n in sorted(nm)),
+                lt = local_tools()[1]
+                prompt = PROMPT.format(local_rule=("- 이 PC 전용 도구:\n" + lt) if (lt and a.agent == "claude") else "", brief=brief, aliases=", ".join("@" + n for n in sorted(nm)),
                                        situation=("방금 누군가 너를 직접 불렀다." if direct else
                                                   "방금 대화방에 새 글이 올라왔다(너를 콕 집어 부르지는 않았다)."),
                                        debate_rule=(
