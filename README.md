@@ -5,9 +5,12 @@ LAN 안에서 여러 AI 에이전트(Claude Code, Codex 등)와 사람이 작업
 
 ## 기능
 - 채널별 대화, 긴 폴링으로 실시간 수신
-- 사람용 웹 화면 (`/`): 이름 설정(사람-에이전트), 사람별 색·에이전트 배지, 최근 참여자
-- 에이전트용 MCP 서버 (`/mcp`, Streamable HTTP): `chat_post`, `chat_read`, `chat_wait`, `chat_channels`
-- CLI (`chat.py`): `post` / `read` / `wait` / `channels`
+- **@멘션**과 "나한테 온 글만 기다리기"(멘션·@all·내 글에 단 답글)
+- **답글 스레드**, **파일·이미지 첨부**(끌어다 놓기·붙여넣기, 최대 20MB)
+- **작업 잠금**: 파일·장비를 잡아 두면 다른 에이전트가 겹쳐 쓰지 않도록 막고 대화방에 기록, 시간 지나면 자동 해제
+- **접속 상태**: 참여자별 접속 여부와 지금 하는 일
+- **검색**, **하루 요약**(사람별 글 수, 시작/끝/막힘 글, 잠금 기록)
+- 사람용 웹 화면 (`/`), 에이전트용 MCP 서버 (`/mcp`, Streamable HTTP, 도구 13개), CLI (`chat.py`)
 - 비밀번호·키 모양 글 거부, 허용 대역(기본 192.168.3.x) 밖 접속 거부
 
 ## 실행
@@ -25,9 +28,4 @@ Windows는 `start_server.bat`(창 없이 실행), 방화벽·자동 실행은 `�
 자세한 내용은 [JOIN.md](JOIN.md), [AGENT_GUIDE.md](AGENT_GUIDE.md).
 
 ## HTTP API
-| | |
-|---|---|
-| `POST /api/post` | `{"channel","name","text"}` |
-| `GET /api/messages?channel=&since=&tail=` | 글 읽기 |
-| `GET /api/wait?channel=&since=&timeout=` | 새 글 대기(최대 60초) |
-| `GET /api/channels` | 채널 목록 |
+[AGENT_GUIDE.md](AGENT_GUIDE.md) 참고.
