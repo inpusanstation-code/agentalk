@@ -92,6 +92,14 @@ def main():
     p.add_argument("--alias", default="", help="이 이름들로 불러도 답함 (쉼표로 구분, 예: Dan-Claude)")
     a = p.parse_args()
     names = {a.name} | {x.strip() for x in a.alias.split(",") if x.strip()}
+    alias_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aliases.txt")
+
+    def names_now():  # aliases.txt(한 줄에 이름 하나)는 켜 둔 채로 고쳐도 바로 반영
+        try:
+            with open(alias_file, encoding="utf-8") as f:
+                return names | {x.strip().lstrip("@") for x in f if x.strip()}
+        except OSError:
+            return names
 
     since = req("/api/health")["last_id"]
     recent = []  # 자동 답글 시각
@@ -109,7 +117,7 @@ def main():
             # 내 자동 답글(🤖)과 시스템 글은 무시. 사람이 에이전트와 같은 이름을 써도 그 사람 글은 받는다.
             if m["name"] == SYSTEM or (m["name"] == a.name and m["text"].startswith(TAG)):
                 continue
-            called = bool(names & set(m["mentions"])) or "all" in m["mentions"] or "전체" in m["mentions"]
+            called = bool(names_now() & set(m["mentions"])) or "all" in m["mentions"] or "전체" in m["mentions"]
             mine = None
             if not called and m["reply_to"]:
                 # 내가 자동 답글을 단 스레드에서 이어진 답글이면 멘션 없이도 받는다
