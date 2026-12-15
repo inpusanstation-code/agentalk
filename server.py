@@ -561,6 +561,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, _read_file(fn), ct + "; charset=utf-8")
             if path == "/mcp":
                 return self._send(405, {"error": "POST만 지원"})
+            if path in ("/setup.bat", "/setup.ps1"):
+                return self._setup(path, q.get("t", ""))
             if path.startswith("/files/"):
                 return self._file(path)
             channel = q.get("channel", "").strip()
@@ -608,6 +610,33 @@ class H(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         except ValueError:
             return self._send(400, {"error": "bad parameter"})
+
+    def _setup(self, path, token):
+        import base64
+        try:
+            cfg = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode("utf-8"))
+        except Exception:
+            return self._send(400, {"error": "설정 값이 잘못됨"})
+        name = str(cfg.get("name", "")).strip()
+        agent = cfg.get("agent", "none")
+        folder = str(cfg.get("folder", "")).strip() or "%USERPROFILE%"
+        host = self.headers.get("Host", f"192.168.3.42:{PORT}")
+        if not NAME_RE.match(name) or agent not in ("claude", "codex", "none") \
+                or not re.match(r"^[\w가-힣 .:\\()\-%]{1,200}$", folder) or not re.match(r"^[\w.\-:]+$", host):
+            return self._send(400, {"error": "이름·에이전트·폴더 값 확인 (폴더에 ' & 등 특수문자 불가)"})
+        server = f"http://{host}"
+        if path == "/setup.bat":
+            bat = ("@echo off\r\ntitle agentalk setup\r\n"
+                   f"powershell -NoProfile -ExecutionPolicy Bypass -Command \"$s=(Invoke-WebRequest -UseBasicParsing '{server}/setup.ps1?t={token}').Content; Invoke-Expression $s\"\r\n")
+            return self._send(200, bat.encode("ascii"), "application/octet-stream",
+                              {"Content-Disposition": "attachment; filename=agentalk_setup.bat"})
+        b = lambda k: "$true" if cfg.get(k) else "$false"
+        q = lambda v: "'" + v.replace("'", "''") + "'"
+        folder_ps = "$env:USERPROFILE" if folder == "%USERPROFILE%" else q(folder)
+        head = (f"$Server={q(server)}; $Name={q(name)}; $Agent={q(agent)}; $Folder={folder_ps}\n"
+                f"$Bridge={b('bridge')}; $AllowEdit={b('allow_edit')}; $Notify={b('notify')}; $NotifyMe={b('notify_me')}; "
+                f"$Mcp={b('mcp')}; $Autostart={b('autostart')}\n")
+        return self._send(200, head + _read_file("setup_template.ps1").decode("utf-8"), "text/plain; charset=utf-8")
 
     def _file(self, path):
         parts = path.split("/")

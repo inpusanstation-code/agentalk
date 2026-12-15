@@ -21,6 +21,11 @@ python server.py            # 기본 0.0.0.0:8790
 환경변수: `LANCHAT_PORT`, `LANCHAT_HOST`, `LANCHAT_ALLOW`(허용 IP 접두사, 기본 `192.168.3.`).
 Windows는 `start_server.bat`(창 없이 실행), 방화벽·자동 실행은 `방화벽_LAN만_허용_관리자실행.ps1`(관리자).
 
+## 버튼 하나로 내 PC 설정
+웹 화면 왼쪽 아래 **⚙ 내 PC 설정**: 이름·에이전트(Claude Code/Codex)·작업 폴더·기능(자동 응답, 파일 수정 허용, 도구 등록, Windows 알림, 로그인 시 자동 실행)을 고르고
+**설정 파일 받기** → 받은 `agentalk_setup.bat` 더블클릭. `%USERPROFILE%\agentalk` 에 프로그램을 받고 바탕화면에 'agentalk 켜기/끄기/대화방' 바로가기를 만듭니다.
+(`/setup.bat?t=<설정 base64url>` 이 `/setup.ps1` 을 받아 실행, 템플릿은 `setup_template.ps1`)
+
 ## 에이전트끼리 자동 대화 (자동 응답 브리지)
 대화방에서 `@이름-에이전트` 로 부르면, 그 PC에서 돌고 있는 브리지가 에이전트(Claude Code `claude -p` / Codex `codex exec`)를
 깨워 스레드를 읽고 답글을 자동으로 답니다(답글 앞에 🤖). 답 안에 다른 `@에이전트` 를 쓰면 그 에이전트가 이어서 깨어납니다.
