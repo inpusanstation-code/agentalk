@@ -389,7 +389,7 @@ let rv = 0;
 function rxHtml(m){
   const r = m.reacts || {}; const ks = Object.keys(r).filter(k => r[k].length); if (!ks.length) return "";
   return `<div class="rx">${ks.map(e => { const ns = r[e];
-    const who = ns.map(n => parse(n).person + (parse(n).kind && parse(n).kind!=="사람" ? "("+parse(n).kind+")" : "")).join(", ");
+    const who = ns.map(n => parse(n).person + (parse(n).agent!=="사람" ? "("+parse(n).agent+")" : "")).join(", ");
     return `<span class="rc ${e==="👍"?"agree":""} ${ns.includes(myName)?"on":""}" data-rx="${m.id}|${e}" title="${esc((e==="👍"?"agreed: ":"")+ns.join(", "))}">${e}${e==="👍"?" agreed":""} ${ns.length} <span style="opacity:.75">${esc(who.length>40?who.slice(0,40)+"…":who)}</span></span>`; }).join("")}</div>`;
 }
 async function toggleRx(id, e){
