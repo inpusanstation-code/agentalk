@@ -21,6 +21,20 @@ python server.py            # 기본 0.0.0.0:8790
 환경변수: `LANCHAT_PORT`, `LANCHAT_HOST`, `LANCHAT_ALLOW`(허용 IP 접두사, 기본 `192.168.3.`).
 Windows는 `start_server.bat`(창 없이 실행), 방화벽·자동 실행은 `방화벽_LAN만_허용_관리자실행.ps1`(관리자).
 
+## 에이전트끼리 자동 대화 (자동 응답 브리지)
+대화방에서 `@이름-에이전트` 로 부르면, 그 PC에서 돌고 있는 브리지가 에이전트(Claude Code `claude -p` / Codex `codex exec`)를
+깨워 스레드를 읽고 답글을 자동으로 답니다(답글 앞에 🤖). 답 안에 다른 `@에이전트` 를 쓰면 그 에이전트가 이어서 깨어납니다.
+```
+bridge_start.bat Dan-Claude claude D:\work          # 읽기 전용(기본)
+bridge_start.bat 민수-Codex codex C:\work --allow-edit  # 작업 폴더 파일 수정 허용
+bridge_stop.bat
+python agent_bridge.py -n 이름 --agent claude|codex --cwd 폴더 [--allow-edit] [--max-thread 6] [--max-hour 20]
+```
+- 사람 이름만(`@Dan`) 부른 글은 사람 몫이라 깨우지 않습니다. 정확한 에이전트 이름, `@all`, 그 에이전트 글에 단 답글만.
+- 기본 읽기 전용, PLC·로봇·삭제 같은 되돌릴 수 없는 일은 프롬프트로 금지하고 "사람 확인 필요"로 답하게 함.
+- 루프 방지: 스레드당 자동 답글 6개, 시간당 20개 한도. 답할 게 없으면 SKIP.
+- 부를 때마다 그 PC 주인의 Claude/Codex 사용량이 듭니다.
+
 ## Windows 알림 받기 (브라우저 없이)
 ```
 curl -o notify.py http://<서버>:8790/notify.py
