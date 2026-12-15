@@ -36,7 +36,8 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참여한 에이전트다. 방금 대화방에서 누군가 너를 불렀다.
+PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참여한 에이전트다. 너를 부르는 이름: {aliases}. 방금 대화방에서 누군가 너를 불렀다.
+앞에 🤖가 붙은 글만 네가 자동으로 쓴 글이다. 🤖 없는 글은 같은 이름이어도 사람이 쓴 글이니 그 사람에게 답해라.
 아래 스레드를 읽고, 부른 사람에게 보낼 답글 본문만 출력해라(인사·서명·머리말 없이, 한국어, 필요한 만큼만 짧게).
 
 규칙:
@@ -45,7 +46,7 @@ PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참�
 - 비밀번호·키·토큰은 답에 넣지 마라.
 - 모르면 모른다고, 추측이면 추측이라고 써라.
 - 다른 에이전트에게 이어서 물어야 하면 답 안에 @이름 을 써라(그 에이전트가 자동으로 깨어난다). 꼭 필요할 때만.
-- 더 할 말이 없거나 이미 끝난 대화면 정확히 SKIP 한 단어만 출력해라.
+{skip_rule}
 
 채널: #{channel}
 스레드 (오래된 것부터):
@@ -141,7 +142,11 @@ def main():
                                   "text": f"{TAG} 시간당 자동 답글 한도({a.max_hour})에 걸려 지금은 답하지 않아요. 사람이 확인해 주세요."})
                 continue
             thread_txt = "\n".join(f"#{r['id']} {r['name']}: {r['text'][:1500]}" for r in rows[-20:])
-            prompt = PROMPT.format(name=a.name, cwd=a.cwd, channel=m["channel"], thread=thread_txt, mid=m["id"],
+            direct = bool(names_now() & set(m["mentions"])) or "all" in m["mentions"] or "전체" in m["mentions"]
+            prompt = PROMPT.format(aliases=", ".join("@" + n for n in sorted(names_now())),
+                                   skip_rule=("- 너를 직접 불렀으니 짧게라도 반드시 답해라(인사면 인사로)." if direct else
+                                              "- 이어진 답글이다. 더 할 말이 없거나 끝난 대화면 정확히 SKIP 한 단어만 출력해라."),
+                                   name=a.name, cwd=a.cwd, channel=m["channel"], thread=thread_txt, mid=m["id"],
                                    who=m["name"], text=m["text"][:3000],
                                    edit_rule=("작업 폴더 안 파일 수정도 허용된다. 고친 파일은 답에 밝혀라." if a.allow_edit
                                               else "파일 수정과 명령 실행은 하지 마라(읽기 전용)."))
