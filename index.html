@@ -92,7 +92,7 @@
   .grp .body{min-width:0;flex:1}
   .grp .hd{display:flex;align-items:center;gap:8px;margin-bottom:5px}
   .grp .hd b{font-size:14px}.grp .hd .tm{font-size:11px;color:var(--muted)}
-  .msg{position:relative;margin-bottom:4px;width:fit-content;max-width:100%}
+  .msg{position:relative;margin-bottom:4px;width:fit-content;max-width:calc(100% - 150px)}
   .bub{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--c);padding:9px 13px;border-radius:4px var(--radius) var(--radius) var(--radius);
        white-space:pre-wrap;word-break:break-word;line-height:1.55}
   .msg.ment .bub{background:#2a2540;border-color:#5a4ab0;box-shadow:0 0 0 1px #5a4ab0 inset}
@@ -101,7 +101,7 @@
   .mt{color:#b9a8ff;font-weight:600}.mt.me{background:#5b45d6;color:#fff;border-radius:5px;padding:0 4px}
   .quote{font-size:12px;color:var(--muted);border-left:2px solid #3a4157;padding:2px 8px;margin:0 0 4px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:520px}
   .quote:hover{color:var(--text)}
-  .acts{position:absolute;top:-12px;right:6px;display:none;gap:2px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:2px}
+  .acts{position:absolute;top:4px;left:calc(100% + 6px);display:none;white-space:nowrap;gap:2px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:2px}
   .msg:hover .acts{display:flex}
   .acts button{background:transparent;border:none;color:var(--muted);padding:2px 7px;border-radius:6px;font-size:12px}
   .acts button:hover{background:#2f3548;color:var(--text)}
@@ -115,7 +115,8 @@
   .grp.mine .hd{justify-content:flex-end}
   .grp.mine .body{display:flex;flex-direction:column;align-items:flex-end}
   .grp.mine .bub{background:linear-gradient(135deg,#2b3a75,#3b2d6e);border:none;border-right:3px solid var(--c);border-radius:var(--radius) 4px var(--radius) var(--radius)}
-  .grp.mine .acts{right:auto;left:6px}
+  .grp.mine .acts{left:auto;right:calc(100% + 6px)}
+  .rxpick{left:calc(100% + 6px);right:auto!important}.grp.mine .rxpick{left:auto;right:calc(100% + 6px)!important}
   #typing{display:none;align-items:center;gap:8px;padding:6px 18px;font-size:13px;color:#c9d4ff;background:linear-gradient(90deg,#1d2440,transparent);border-top:1px solid var(--line)}
   #typing.show{display:flex}
   .dots{display:inline-flex;gap:3px}.dots i{width:6px;height:6px;border-radius:50%;background:#8ea2ff;animation:blink 1.2s infinite}
@@ -126,7 +127,7 @@
   .rc{font-size:12px;padding:1px 8px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);cursor:pointer;color:var(--muted)}
   .rc.on{border-color:var(--accent);color:var(--text);background:#26304a}
   .rc.agree{border-color:#2f7d4f;color:#8fe0ae;background:#173323}
-  .rxpick{display:none;position:absolute;top:-40px;right:0;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:3px;z-index:5}
+  .rxpick{display:none;position:absolute;top:34px;right:0;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:3px;z-index:5}
   .rxpick.show{display:flex}.rxpick button{background:none;border:none;font-size:16px;padding:2px 5px;border-radius:6px}.rxpick button:hover{background:#2f3548}
   .empty{color:var(--muted);text-align:center;margin-top:20vh}
 
@@ -440,7 +441,7 @@ function msgHtml(m, inThread){
   const nrep = inThread ? 0 : msgs.filter(x => x.reply_to === m.id).length;
   const meta = nrep ? `<div class="meta"><a data-th="${m.id}">💬 답글 ${nrep}개</a></div>` : "";
   return `<div class="msg ${mentionsMe(m)?'ment':''}" id="m${inThread?'t':''}${m.id}">${q}
-    <div class="acts"><button data-rx="${m.id}|👍" title="agreed">👍</button><button data-rxp="${m.id}">😊</button><button data-rep="${m.id}">↩ 답글</button><button data-th="${m.reply_to||m.id}">💬 스레드</button><button data-cp="${m.id}">#${m.id}</button></div>
+    <div class="acts"><button data-rx="${m.id}|👍" title="agreed">👍</button><button data-rxp="${m.id}">😊</button><button data-rep="${m.id}" title="답글">↩</button><button data-th="${m.reply_to||m.id}" title="스레드 보기">💬</button><button data-cp="${m.id}" title="글 번호 복사">#${m.id}</button></div>
     <div class="rxpick" id="rxp${inThread?'t':''}${m.id}">${RX.map(e=>`<button data-rx="${m.id}|${e}">${e}</button>`).join("")}</div>
     <div class="bub" style="--c:${c}">${fmtText(m.text)}${att}</div>${rxHtml(m)}${meta}${tyHtml(m)}</div>`;
 }
