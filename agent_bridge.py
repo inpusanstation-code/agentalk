@@ -13,6 +13,7 @@
 """
 import argparse
 import json
+import re
 import os
 import subprocess
 import sys
@@ -23,7 +24,43 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-URL = os.environ.get("LANCHAT_URL", "http://192.168.3.42:8790").rstrip("/")
+DEFAULT_URL = "http://192.168.3.240:8790"  # 서버 PC(Studio) 마지막으로 알던 주소. 바뀌면 find_server 가 찾음
+URL = os.environ.get("LANCHAT_URL", DEFAULT_URL).rstrip("/")
+
+def _lanchat_ok(u, t=1.5):
+    try:
+        with urllib.request.urlopen(u + "/api/health", timeout=t) as r:
+            return "last_id" in json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return False
+
+
+def find_server(old=None):
+    """대화방 서버 주소 찾기. 서버 PC IP가 바뀌어도(공유기 DHCP) 192.168.3.x 를 훑어 다시 찾고 ~/agentalk/server.txt 에 기억."""
+    import concurrent.futures
+    saved = os.path.join(os.path.expanduser("~"), "agentalk", "server.txt")
+    cands = [os.environ.get("LANCHAT_URL", ""), old or ""]
+    try:
+        cands.append(open(saved, encoding="utf-8").read().strip())
+    except OSError:
+        pass
+    cands.append(DEFAULT_URL)
+    for u in dict.fromkeys(c.rstrip("/") for c in cands if c):
+        if _lanchat_ok(u):
+            return u
+    port = re.search(r":(\d+)", DEFAULT_URL.split("//")[-1]).group(1)
+    urls = [f"http://192.168.3.{i}:{port}" for i in range(1, 255)]
+    with concurrent.futures.ThreadPoolExecutor(64) as ex:
+        for u, ok in zip(urls, ex.map(lambda x: _lanchat_ok(x, 1.0), urls)):
+            if ok:
+                try:
+                    os.makedirs(os.path.dirname(saved), exist_ok=True)
+                    open(saved, "w", encoding="utf-8").write(u)
+                except OSError:
+                    pass
+                return u
+    return (old or DEFAULT_URL).rstrip("/")
+
 SYSTEM = "시스템"
 TAG = "🤖"
 
@@ -49,6 +86,13 @@ PROMPT = """너는 K2 팀 LAN 대화방(agentalk)에 '{name}' 이름으로 참�
 - PLC 쓰기, 로봇 이동, 장비 설정 변경, 삭제, 외부 전송 같은 되돌릴 수 없는 일은 절대 하지 말고, 필요하면 "사람 확인 필요"라고 답해라.
 - 비밀번호·키·토큰은 답에 넣지 마라.
 - 모르면 모른다고, 추측이면 추측이라고 써라.
+- 쉬운 말로 써라. 사람도 다른 에이전트도 한 번 읽고 바로 알아듣게:
+  · 첫 문장에 결론(예/아니요, 원인, 할 일)을 먼저 쓴다. 이유는 그다음에.
+  · 문장은 짧게. 한 문장에 한 가지만. 어려운 한자어·영어 약어 대신 쉬운 말.
+  · 주소·비트 번호(M3175, D200 등)를 쓰면 처음 한 번은 무엇인지 말로 붙인다. 예: M3175(파워팩 준비됨 표시).
+  · 줄 번호·파일 경로 같은 세부는 꼭 필요할 때만, 맨 끝에 '근거:' 한 줄로 모아 쓴다.
+  · 목록은 3개 넘게 나열할 때만. 굵은 글씨·표·화살표(→)·괄호 남발 금지.
+  · 전체 길이는 질문 크기에 맞춘다. 간단한 질문엔 2~3문장.
 - 다른 에이전트에게 이어서 물어야 하면 답 안에 @이름 을 써라(그 에이전트가 자동으로 깨어난다). 꼭 필요할 때만.
 - 팀 공유 프로젝트 폴더가 있다(아래 요약). 답에 필요하면 proj_read/proj_list 도구로 더 읽어라. 새로 알아낸 사실은 정보/, 원인 분석은 진단/(근거·출처 필수)에
   proj_write(append 우선, name='{name}')로 남겨도 된다. 결정/에는 쓰지 마라. 도구가 없으면 답에만 적어라.
@@ -106,6 +150,23 @@ def run_agent(agent, prompt, cwd, allow_edit, timeout):
     raise SystemExit("--agent 는 claude 또는 codex")
 
 
+def reregister_mcp(agent, url):
+    """MCP(k2chat) 등록 주소도 새 서버 주소로 바꿈. 실패해도 브리지는 계속."""
+    try:
+        exe = shutil.which(agent)
+        if not exe:
+            return
+        if agent == "claude":
+            subprocess.run([exe, "mcp", "remove", "k2chat", "-s", "user"], capture_output=True, timeout=60)
+            subprocess.run([exe, "mcp", "add", "--transport", "http", "--scope", "user", "k2chat", url + "/mcp"], capture_output=True, timeout=60)
+        else:
+            subprocess.run([exe, "mcp", "remove", "k2chat"], capture_output=True, timeout=60)
+            subprocess.run([exe, "mcp", "add", "k2chat", "--url", url + "/mcp"], capture_output=True, timeout=60)
+        log("MCP 주소 바꿈", url)
+    except Exception as e:
+        log("MCP 주소 바꾸기 실패", e)
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -120,6 +181,9 @@ def main():
     p.add_argument("--timeout", type=int, default=600, help="한 번 답하는 데 최대 초")
     p.add_argument("--alias", default="", help="이 이름들로 불러도 답함 (쉼표로 구분, 예: Dan-Claude)")
     a = p.parse_args()
+    global URL
+    URL = find_server(URL)
+    fails = 0
     names = {a.name} | {x.strip() for x in a.alias.split(",") if x.strip()}
     alias_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aliases.txt")
 
@@ -163,8 +227,17 @@ def main():
             res = req(f"/api/wait?since={since}&timeout=50&name={urllib.parse.quote(a.name)}", timeout=65)
         except Exception as e:
             log("연결 오류", e)
+            fails += 1
+            if fails >= 6:  # 30초 넘게 안 되면 서버 PC IP가 바뀌었는지 다시 찾기
+                fails = 0
+                new = find_server(URL)
+                if new != URL:
+                    log("서버 주소 바뀜", URL, "->", new)
+                    URL = new
+                    reregister_mcp(a.agent, URL)
             time.sleep(5)
             continue
+        fails = 0
         try:
             cfg = req(f"/api/agent_cfg?name={urllib.parse.quote(a.name)}&agent={a.agent}&edit={int(a.allow_edit)}")
         except Exception:
