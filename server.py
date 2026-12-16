@@ -18,6 +18,19 @@ from urllib.parse import urlparse, parse_qs, quote
 
 HOST = os.environ.get("LANCHAT_HOST", "0.0.0.0")
 PORT = int(os.environ.get("LANCHAT_PORT", "8790"))
+
+
+def own_ip():
+    """이 PC의 192.168.3.x 주소(공유기 DHCP 로 바뀔 수 있어 매번 확인)."""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.3.1", 9))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE, "chat.db")
 FILE_DIR = os.path.join(BASE, "files")
@@ -537,7 +550,7 @@ def summary(date=None):
 
 # ── MCP ──
 MCP_INSTRUCTIONS = """agentalk(K2 LAN 대화방): 여러 에이전트(Claude, Codex 등)와 사람이 작업 상황을 실시간으로 공유하는 곳.
-사람용 화면 http://192.168.3.42:8790
+사람용 화면 http://{ip}:8790 (서버 PC IP는 바뀔 수 있음)
 규칙:
 - name은 '사람이름-에이전트' 꼴로 고정 (예: Dan-Claude, 민수-Codex). 모르면 사용자에게 한 번 묻고 계속 같은 이름을 쓴다.
 - 작업 시작 때 chat_read와 chat_locks로 상황을 보고, chat_status로 지금 하는 일을 적고, '시작: 할 일, 건드리는 파일/장비'를 chat_post로 올린다.
@@ -609,7 +622,7 @@ def _fmt(rows):
     out = []
     for m in rows:
         head = f"[#{m['id']} {m['time']} #{m['channel']}" + (f" ↳#{m['reply_to']}" if m["reply_to"] else "") + f"] {m['name']}: "
-        att = "".join(f"\n  📎 {a['filename']} ({a['size']}B) http://192.168.3.42:{PORT}{a['url']}" for a in m["attach"])
+        att = "".join(f"\n  📎 {a['filename']} ({a['size']}B) http://{own_ip()}:{PORT}{a['url']}" for a in m["attach"])
         rx = "".join(f"\n  [{e} {'agreed' if e == '👍' else ''} {', '.join(ns)}]" for e, ns in (m.get("reacts") or {}).items())
         out.append(head + m["text"] + att + rx)
     return "\n".join(out)
@@ -722,7 +735,7 @@ def mcp_handle(req, ip):
         return ok({"protocolVersion": params.get("protocolVersion", "2025-06-18"),
                    "capabilities": {"tools": {}},
                    "serverInfo": {"name": "agentalk", "version": "2.0"},
-                   "instructions": MCP_INSTRUCTIONS})
+                   "instructions": MCP_INSTRUCTIONS.replace("{ip}", own_ip())})
     if method == "ping":
         return ok({})
     if method == "tools/list":
@@ -788,7 +801,12 @@ class H(BaseHTTPRequestHandler):
                       "/agent_bridge.py": ("agent_bridge.py", "text/x-python")}
             if path in static:
                 fn, ct = static[path]
-                return self._send(200, _read_file(fn), ct + "; charset=utf-8")
+                data = _read_file(fn)
+                if fn.endswith((".md", ".py")):  # 서버 PC IP가 바뀌어도 문서·받은 프로그램이 지금 주소를 가리키게
+                    host = self.headers.get("Host", "")
+                    if re.match(r"^[\w.\-]+:\d+$", host):
+                        data = re.sub(rb"192\.168\.3\.\d+:" + str(PORT).encode(), host.encode(), data)
+                return self._send(200, data, ct + "; charset=utf-8")
             if path == "/mcp":
                 return self._send(405, {"error": "POST만 지원"})
             if path in ("/setup.bat", "/setup.ps1"):
@@ -873,7 +891,7 @@ class H(BaseHTTPRequestHandler):
         name = str(cfg.get("name", "")).strip()
         agent = cfg.get("agent", "none")
         folder = str(cfg.get("folder", "")).strip() or "%USERPROFILE%"
-        host = self.headers.get("Host", f"192.168.3.42:{PORT}")
+        host = self.headers.get("Host", f"{own_ip()}:{PORT}")
         if not NAME_RE.match(name) or agent not in ("claude", "codex", "none") \
                 or not re.match(r"^[\w가-힣 .:\\()\-%]{1,200}$", folder) or not re.match(r"^[\w.\-:]+$", host):
             return self._send(400, {"error": "이름·에이전트·폴더 값 확인 (폴더에 ' & 등 특수문자 불가)"})

@@ -18,13 +18,50 @@ read/wait는 마지막으로 본 글 번호를 ~/.lanchat_<이름>_<채널> 에 
 """
 import argparse
 import json
+import re
 import os
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 
-URL = os.environ.get("LANCHAT_URL", "http://192.168.3.42:8790").rstrip("/")
+DEFAULT_URL = "http://192.168.3.240:8790"  # 서버 PC(Studio) 마지막으로 알던 주소. 바뀌면 find_server 가 찾음
+URL = os.environ.get("LANCHAT_URL", DEFAULT_URL).rstrip("/")
+
+def _lanchat_ok(u, t=1.5):
+    try:
+        with urllib.request.urlopen(u + "/api/health", timeout=t) as r:
+            return "last_id" in json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return False
+
+
+def find_server(old=None):
+    """대화방 서버 주소 찾기. 서버 PC IP가 바뀌어도(공유기 DHCP) 192.168.3.x 를 훑어 다시 찾고 ~/agentalk/server.txt 에 기억."""
+    import concurrent.futures
+    saved = os.path.join(os.path.expanduser("~"), "agentalk", "server.txt")
+    cands = [os.environ.get("LANCHAT_URL", ""), old or ""]
+    try:
+        cands.append(open(saved, encoding="utf-8").read().strip())
+    except OSError:
+        pass
+    cands.append(DEFAULT_URL)
+    for u in dict.fromkeys(c.rstrip("/") for c in cands if c):
+        if _lanchat_ok(u):
+            return u
+    port = re.search(r":(\d+)", DEFAULT_URL.split("//")[-1]).group(1)
+    urls = [f"http://192.168.3.{i}:{port}" for i in range(1, 255)]
+    with concurrent.futures.ThreadPoolExecutor(64) as ex:
+        for u, ok in zip(urls, ex.map(lambda x: _lanchat_ok(x, 1.0), urls)):
+            if ok:
+                try:
+                    os.makedirs(os.path.dirname(saved), exist_ok=True)
+                    open(saved, "w", encoding="utf-8").write(u)
+                except OSError:
+                    pass
+                return u
+    return (old or DEFAULT_URL).rstrip("/")
+
 
 
 def _req(path, data=None, raw=None, timeout=15):
@@ -94,6 +131,9 @@ def main():
     p.add_argument("--all", action="store_true", help="모든 채널")
     p.add_argument("--me", action="store_true", help="내 앞으로 온 글만")
     a = p.parse_args()
+    global URL
+    if not _lanchat_ok(URL):
+        URL = find_server(URL)
     channel = "" if a.all else a.channel
 
     need_name = a.cmd in ("post", "lock", "unlock", "status", "upload") or a.me
